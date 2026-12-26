@@ -5,8 +5,9 @@ import uuid
 
 import pytest
 
-from recall.desk import KIND, NOTICE, Desk, Verdict
-from recall.meko import Meko, MekoError
+from factback import audit, demo
+from factback.desk import FACT, KIND, NOTICE, Desk, Verdict
+from factback.meko import Meko, MekoError
 
 pytestmark = pytest.mark.skipif("MEKO_TOKEN" not in os.environ, reason="needs a running Meko")
 
@@ -106,3 +107,54 @@ def test_every_decision_is_found_past_one_page(desk):
 def test_an_error_is_not_an_empty_answer(desk):
   with pytest.raises(MekoError):
     desk.meko.call("memory_get_by_id", memory_id=str(uuid.uuid4()), agent_id="x", conversation_id=desk.home, datapack_id=desk.datapack)
+
+
+def test_a_correction_follows_the_chain(desk):
+  demo.fill(desk)
+  made = desk.turns(KIND)
+  assert len(made) == 12 and not any(m["unknown"] for _, m in made)
+  limit = next(m for _, m in desk.turns(FACT) if m["text"].startswith("Acme Steel: the credit"))
+  report = desk.recall(limit["memory"], "Acme Steel: the credit limit is $900.", "a zero too many", demo.DECIDERS)
+  assert [(x["case"], x["state"]) for x in report["affected"] if x["state"] != "stands"] == [("VC-1", "changes")]
+  (child,) = report["spread"]
+  assert child["parent"] == report["id"] and child["now"] == "Acme Steel is cleared for orders up to $900."
+  changed = {x["case"]: (x["was"], x["now"]) for x in child["affected"] if x["state"] == "changes"}
+  assert changed == {"PO-201": ("approve", "refuse"), "PO-205": ("send to a manager", "refuse"), "PO-208": ("approve", "refuse")}
+  assert {"PO-202", "PO-209"} <= {x["case"] for x in child["affected"] if x["state"] == "stands"}
+
+
+
+def test_an_edit_made_in_meko_itself_is_noticed_and_repaired(desk):
+  acme = desk.learn("vendor-desk", "Acme credit limit is $9000")
+  buy(desk, 1, "Acme", 8000)
+  assert audit.state(desk)["stale"] == []
+  desk.meko.call("memory_update", memory_id=acme, text="Acme credit limit is $900", agent_id="vendor-desk",
+                 conversation_id=desk.home, datapack_id=desk.datapack)
+  assert audit.state(desk)["stale"] == [{"case": "PO-1", "memory": acme, "saw": "Acme credit limit is $9000", "now": "Acme credit limit is $900"}]
+  item = desk.recall(acme, "Acme credit limit is $900", "edited in Meko", {"approver": limit_rule})["affected"][0]
+  assert item["state"] == "changes" and audit.state(desk)["stale"] == []
+
+
+def test_the_audit_is_built_from_what_meko_holds(desk):
+  demo.fill(desk)
+  before = audit.state(desk)
+  assert len(before["facts"]) == 10 and {d["status"] for d in before["decisions"]} == {"as made"}
+  limit = next(f for f in before["facts"] if f["text"].startswith("Acme Steel: the credit"))
+  desk.recall(limit["id"], "Acme Steel: the credit limit is $900.", "a <b>zero</b> too many", demo.DECIDERS)
+  after = audit.state(Desk.open(desk.meko, desk.datapack))
+  status = {d["id"]: d["status"] for d in after["decisions"]}
+  assert [k for k, v in status.items() if v == "changed"] == ["VC-1", "PO-201", "PO-205", "PO-208"]
+  assert status["PO-202"] == "checked" and status["PO-206"] != "changed" and after["stale"] == []
+  assert next(f for f in after["facts"] if f["id"] == limit["id"])["was"] == ["Acme Steel: the credit limit is $9,000."]
+  page = audit.report(after)
+  assert "PO-205" in page and "<b>zero" not in page
+
+
+def test_the_facts_an_answer_relies_on_follow_the_replay(desk):
+  demo.fill(desk)
+  limit = next(f for f in audit.state(desk)["facts"] if f["text"].startswith("Acme Steel: the credit"))
+  desk.recall(limit["id"], "Acme Steel: the credit limit is $900.", "typing error", demo.DECIDERS)
+  order = next(d for d in audit.state(desk)["decisions"] if d["id"] == "PO-205")
+  used = lambda m: {x["text"] for x in m["receipts"] if x["used"]}
+  assert used(order["first"]) == {"Acme Steel is cleared for orders up to $9,000.", "Orders above $5,000 need a manager."}
+  assert used(order["now"]) == {"Acme Steel is cleared for orders up to $900."}

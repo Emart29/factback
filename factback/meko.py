@@ -20,7 +20,7 @@ class Meko:
     local = "://127.0.0.1" in self.url or "://localhost" in self.url
     self.http = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
     self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                            "clientInfo": {"name": "recall", "version": "0.1"}})
+                            "clientInfo": {"name": "factback", "version": "0.1"}})
 
   def rpc(self, method: str, params: dict) -> dict:
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factback</title>
+<style>
+:root{--ink:#17211d;--soft:#55635c;--line:#cfd8d2;--desk:#e6ece8;--paper:#fff;--act:#0b5d4b;--red:#a92a1c;--redbg:#fbe9e6;--amber:#7d5200;--amberbg:#fbf0d9;--greenbg:#e3f1ea}
+*{box-sizing:border-box}
+body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #e0a100;outline-offset:2px}
+header{display:flex;gap:8px 24px;align-items:baseline;flex-wrap:wrap;padding:20px 28px;border-bottom:1px solid var(--line)}
+h1{font-size:22px;margin:0;letter-spacing:-.02em}
+header p{margin:0;color:var(--soft);flex:1 1 260px}
+a{color:var(--act)}
+main{display:grid;grid-template-columns:minmax(280px,360px) minmax(0,1fr);gap:28px;padding:24px 28px;max-width:1240px}
+nav h2,article h3{font-size:14px;font-weight:600;color:var(--soft);margin:0 0 8px}
+nav ul{list-style:none;margin:0 0 24px;padding:0}
+nav button{display:grid;grid-template-columns:1fr auto;gap:0 12px;width:100%;text-align:left;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:none}
+nav button:hover{background:#dbe4de}
+nav button[aria-current=true]{background:var(--paper);box-shadow:inset 4px 0 0 var(--act)}
+nav small{color:var(--soft);grid-column:1/-1}
+.tag{font-size:13px;font-weight:600;padding:1px 8px;border-radius:4px;align-self:start;white-space:nowrap}
+.changed{background:var(--redbg);color:var(--red)}.person{background:var(--amberbg);color:var(--amber)}.checked{background:var(--greenbg);color:var(--act)}
+article{background:var(--paper);padding:28px 32px 32px;min-width:0;align-self:start}
+article h2{font-size:26px;line-height:1.2;letter-spacing:-.02em;margin:0 0 4px;text-wrap:balance}
+article h3{margin-top:28px}
+.who{color:var(--soft);margin:0 0 20px}
+.answer{font-size:20px;line-height:1.4;margin:0;max-width:60ch}
+.answer s{color:var(--soft);font-weight:400}
+.facts{list-style:none;margin:0;padding:0;border-top:1px dashed #9fb0a6}
+.facts li{padding:12px 0;border-bottom:1px dashed #9fb0a6;display:flex;gap:4px 16px;flex-wrap:wrap;align-items:baseline}
+.facts div{flex:1 1 300px;min-width:0}
+.facts small{display:block;color:var(--soft)}
+.facts s{color:var(--soft)}
+.link{border:0;background:none;padding:4px 0;color:var(--act);text-decoration:underline;text-underline-offset:3px}
+form{flex:1 0 100%;background:#f2f6f3;padding:16px;margin-top:8px}
+form label{display:block;font-weight:600;font-size:14px;margin-bottom:12px}
+form input,form textarea{display:block;width:100%;margin-top:4px;padding:8px 10px;border:1px solid #8b9b92;border-radius:4px;background:#fff;font-weight:400;font-size:16px}
+.go{background:var(--act);color:#fff;border:0;border-radius:4px;padding:9px 16px;font-weight:600}
+.go:disabled{opacity:.6;cursor:wait}
+.log{max-width:70ch;margin:0;padding-left:20px}.log li{margin-bottom:6px}
+details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
+#result{margin:24px 28px 0;max-width:1184px;background:var(--paper);border-left:6px solid var(--red);padding:18px 24px}
+#result[hidden]{display:none}#result h2{margin:0 0 6px;font-size:20px}#result ul{margin:8px 0;padding-left:20px}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px}header{padding:16px}article{padding:20px 18px}#result{margin:16px 16px 0}nav{max-height:44vh;overflow:auto;border:1px solid var(--line)}}
+</style>
+<header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><a href="/audit" target="_blank">Audit report</a></header>
+<section id="result" role="status" hidden></section>
+<main><nav aria-label="Decisions"></nav><article tabindex="-1"><p>Reading the records from Meko…</p></article></main>
+<script>
+const $ = (q, at = document) => at.querySelector(q)
+const el = (tag, set = {}, ...kids) => { const n = Object.assign(document.createElement(tag), set); n.append(...kids.filter(k => k != null)); return n }
+const TAG = { changed: ['Changed', 'changed'], 'needs a person': ['Needs a person', 'person'], checked: ['Checked, stands', 'checked'] }
+let data, open, form
+const by = id => data.decisions.find(d => d.id === id)
+const fact = id => data.facts.find(f => f.id === id)
+const cap = s => s[0].toUpperCase() + s.slice(1)
+const tag = d => TAG[d.status] && el('span', { className: 'tag ' + TAG[d.status][1], textContent: TAG[d.status][0] })
+
+async function ask(path, body) {
+  const r = await fetch(path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const j = await r.json()
+  if (!r.ok) throw Error(j.error)
+  return j
+}
+function list() {
+  const agents = [...new Set(data.decisions.map(d => d.agent))].reverse()
+  $('nav').replaceChildren(...agents.flatMap(a => [
+    el('h2', { textContent: 'Decided by the ' + a.replace('-', ' ') }),
+    el('ul', {}, ...data.decisions.filter(d => d.agent === a).map(d => {
+      const b = el('button', { type: 'button', onclick: () => show(d.id, true) }, el('span', { textContent: d.title }), tag(d), el('small', { textContent: `${d.id}: ${d.now.outcome}` }))
+      b.setAttribute('aria-current', d.id === open)
+      return el('li', {}, b)
+    }))]))
+}
+function row(x) {
+  const f = fact(x.id), now = f ? f.text : x.text
+  const text = el('div', {}, now !== x.text ? el('s', { textContent: x.text }) : null, now !== x.text ? el('br') : null, now,
+    el('small', { textContent: `Shared by the ${x.author.replace('-', ' ')}` }))
+  const li = el('li', {}, text)
+  if (f && f.source) li.append(el('button', { type: 'button', className: 'link', textContent: `See ${f.source}, where this came from`, onclick: () => show(f.source, true) }))
+  else if (f && !f.gone) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; show(open); $('textarea')?.focus() } }))
+  if (form === x.id) li.append(correct(f))
+  return li
+}
+function correct(f) {
+  const text = el('textarea', { rows: 2, value: f.text, required: true }), why = el('input', { required: true, maxLength: 300 })
+  const go = el('button', { className: 'go', textContent: 'Correct it and recheck' }), said = el('p', { role: 'alert' })
+  return el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = 'Rechecking decisions…'; said.textContent = ''
+    try { const r = await ask('/api/recall', { memory: f.id, text: text.value, why: why.value }); form = null; await load(); outcome(r) }
+    catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'Correct it and recheck' }
+  } }, el('label', {}, 'What it should say', text), el('label', {}, 'How you know', why), go, said)
+}
+function outcome(report) {
+  const all = [], walk = r => { all.push(...r.affected); r.spread.forEach(walk) }; walk(report)
+  const ids = [...new Set(all.map(x => x.case))]
+  const moved = ids.filter(i => all.some(x => x.case === i && x.state !== 'stands')).map(by)
+  $('#result').hidden = false
+  $('#result').replaceChildren(
+    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw this fact need action` : `All ${ids.length} decisions that saw this fact still stand` }),
+    el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `Tell ${d.tell} about ${d.id}`, onclick: () => show(d.id, true) }),
+      d.status === 'needs a person' ? ': the replay was not reliable, so please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
+    el('p', { textContent: 'The notices are saved with each decision. Factback does not send them yet.' }))
+  $('#result').scrollIntoView({ block: 'start' })
+}
+function show(id, jump) {
+  if (id !== open) form = null
+  open = id; list()
+  const d = by(id), used = d.now.receipts.filter(x => x.used), rest = d.now.receipts.filter(x => !x.used), moved = d.now.outcome !== d.first.outcome
+  $('article').replaceChildren(...[
+    el('h2', { textContent: d.title }),
+    el('p', { className: 'who', textContent: `${d.id}, decided by the ${d.agent.replace('-', ' ')} for ${d.tell}` }),
+    el('p', { className: 'answer' }, moved ? el('s', { textContent: cap(d.first.outcome) }) : null, moved ? ' ' : null, el('strong', { textContent: cap(d.now.outcome) + '.' }), ' ' + d.now.reason),
+    el('h3', { textContent: 'Facts it relied on' }),
+    used.length ? el('ul', { className: 'facts' }, ...used.map(row)) : el('p', { textContent: 'The agent named none.' }),
+    d.first.unknown.length ? el('p', { textContent: `It also named ${d.first.unknown.length} source it was never shown.` }) : null,
+    rest.length ? el('details', { open: rest.some(x => x.id === form) }, el('summary', { textContent: `${rest.length} more it was shown but did not use` }), el('ul', { className: 'facts' }, ...rest.map(row))) : null,
+    d.events.length ? el('h3', { textContent: 'What happened since' }) : null,
+    d.events.length ? el('ol', { className: 'log' }, ...d.events.map(e => el('li', { textContent:
+      e.state === 'changes' ? `A fact was corrected. It used to say “${e.saw}” The answer went from ${e.was} to ${e.now}.` :
+      e.state === 'stands' ? `A fact was corrected. It used to say “${e.saw}” The answer did not change.` :
+      `A fact was corrected. It used to say “${e.saw}” The replay did not repeat the first answer, so a person must decide.` }))) : null,
+  ].filter(Boolean))
+  if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
+}
+async function load() { data = await ask('/api/state'); show(open || data.decisions.at(-1).id) }
+load().catch(e => $('article').replaceChildren(el('p', { textContent: e.message })))
+</script>
+</html>

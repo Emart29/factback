@@ -1,0 +1,96 @@
+"""Reads back everything that Meko holds about the decisions, for the screen and for the audit report."""
+import datetime
+import html
+from typing import Any
+
+from factback.desk import FACT, KIND, NOTICE, RECALL, Desk
+from factback.meko import MekoError
+
+
+def state(desk: Desk) -> dict[str, Any]:
+  facts, decisions, recalls = {}, {}, []
+  for when, _, m in desk.history():
+    if m["kind"] == FACT:
+      facts[m["memory"]] = {"id": m["memory"], "author": m["author"], "source": m["source"], "text": m["text"], "was": [],
+                            "when": when}
+    elif m["kind"] == KIND:
+      decisions[m["case"]["id"]] = {
+          "id": m["case"]["id"], "title": m["case"].get("title") or m["case"]["id"], "agent": m["agent"], "tell": m["tell"],
+          "when": when, "first": m, "now": m, "status": "as made", "events": [],
+      }
+    elif m["kind"] == NOTICE:
+      d = decisions[m["case"]]
+      d["events"].append({k: v for k, v in m.items() if k != "decision"} | {"when": when})
+      d["now"] = m.get("decision", d["now"])
+      if m["state"] == "needs a person":
+        d["status"] = "needs a person"
+      elif d["now"]["outcome"] != d["first"]["outcome"]:
+        d["status"] = "changed"
+      else:
+        d["status"] = "checked"
+    elif m["kind"] == RECALL:
+      recalls.append(m | {"when": when})
+      if m["memory"] in facts and m["was"] != m["now"]:
+        facts[m["memory"]]["was"].append(m["was"])
+
+  hashes = {}
+  for key, fact in facts.items():
+    try:
+      now = desk.current(key)
+      fact["text"], hashes[key] = now.text, now.hash
+    except MekoError as exc:
+      if "not_found" not in str(exc):
+        raise
+      fact["gone"] = True
+  stale = [
+      {"case": d["id"], "memory": x["id"], "saw": x["text"], "now": facts[x["id"]]["text"]}
+      for d in decisions.values() for x in d["now"]["receipts"] if x["id"] in hashes and x["hash"] != hashes[x["id"]]
+  ]
+  return {"facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
+
+
+def day(when: str) -> str:
+  return datetime.datetime.fromisoformat(when[:19]).strftime("%-d %b %Y, %H:%M UTC")
+
+
+def table(head: list[str], rows: list[list[str]]) -> str:
+  if not rows:
+    return "<p>None.</p>"
+  cells = lambda tag, row: "<tr>" + "".join(f"<{tag}>{html.escape(str(x))}</{tag}>" for x in row) + "</tr>"
+  return f"<div class=scroll><table>{cells('th', head)}{''.join(cells('td', r) for r in rows)}</table></div>"
+
+
+def report(s: dict[str, Any]) -> str:
+  """Writes the audit report as one page that prints well."""
+  made = s["decisions"]
+  hidden = [d for d in made if any(e["state"] == "changes" and not e["said_used"] for e in d["events"])]
+  invented = [d for d in made if d["first"]["unknown"]]
+  count = lambda status: sum(d["status"] == status for d in made)
+  receipts = [
+      [d["id"], x["text"], x["author"], "yes" if x["used"] else "no", x["id"][:8], x["hash"][:8]]
+      for d in made for x in d["first"]["receipts"]
+  ]
+  return f"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width">
+<title>Factback audit report</title><style>
+body{{font:15px/1.5 system-ui,sans-serif;max-width:1000px;margin:32px auto;padding:0 20px;color:#17211d;background:#fff}}
+h1{{font-size:28px;margin:0}}h2{{font-size:18px;margin:32px 0 8px}}.scroll{{overflow-x:auto}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{text-align:left;vertical-align:top;padding:6px 10px 6px 0;border-bottom:1px solid #d5ddd8}}
+td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
+<p>Built from the records in Meko. {len(made)} decisions by {len({d["agent"] for d in made})} agents, {len(s["facts"])} shared facts,
+{len(s["recalls"])} corrections. {count("changed")} decisions changed, {count("needs a person")} wait for a person.</p>
+<h2>Checks</h2>{table(["Check", "Result"], [
+    ["Decisions that stand on a fact that has since changed", ", ".join(sorted({x["case"] for x in s["stale"]})) or "none"],
+    ["Decisions that named a source they were never shown", ", ".join(d["id"] for d in invented) or "none"],
+    ["Decisions that changed with a fact the agent did not say it used", ", ".join(d["id"] for d in hidden) or "none"],
+    ["Decisions made without any fact", ", ".join(d["id"] for d in made if not d["first"]["receipts"]) or "none"],
+])}
+<h2>Decisions</h2>{table(["Case", "Agent", "Made", "First answer", "Answer now", "State", "Reason now"], [
+    [d["id"], d["agent"], day(d["when"]), d["first"]["outcome"], d["now"]["outcome"], d["status"], d["now"]["reason"]] for d in made])}
+<h2>Corrections</h2>{table(["When", "Was", "Now", "Why", "Decisions that saw it", "Changed"], [
+    [day(m["when"]), m["was"], m["now"], m["why"], len(m["affected"]), ", ".join(x["case"] for x in m["affected"] if x["state"] == "changes") or "none"]
+    for m in s["recalls"]])}
+<h2>Notices</h2>{table(["Person", "Case", "Was", "Now", "Reason"], [
+    [e["tell"], d["id"], e["was"], e["now"] if e["state"] == "changes" else "please review", e["reason"]]
+    for d in made for e in d["events"] if e["state"] != "stands"])}
+<h2>Receipts</h2><p>What each decision was shown when it was made. The last two columns are the start of the memory's id in Meko and of
+the fingerprint of its text.</p>{table(["Case", "Fact", "Shared by", "Agent said it used it", "Memory", "Version"], receipts)}</html>"""

@@ -1,0 +1,92 @@
+"""Serves the screen on this computer: python -m factback [--datapack ID] [--port 8900]"""
+import argparse
+import http.server
+import json
+import pathlib
+import threading
+
+from factback import audit, demo
+from factback.desk import Desk
+from factback.meko import Meko, MekoError
+
+PAGE = pathlib.Path(__file__).with_name("page.html")
+
+
+def handler(desk: Desk, port: int) -> type[http.server.BaseHTTPRequestHandler]:
+  hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+  lock = threading.Lock()  # one Meko session, one call at a time
+
+  class Handler(http.server.BaseHTTPRequestHandler):
+
+    def reply(self, code: int, kind: str, body: str) -> None:
+      data = body.encode()
+      self.send_response(code)
+      self.send_header("Content-Type", f"{kind}; charset=utf-8")
+      self.send_header("Content-Length", str(len(data)))
+      self.send_header("Cache-Control", "no-store")
+      self.end_headers()
+      self.wfile.write(data)
+
+    def handle_safely(self, work) -> None:
+      # another site's page must not reach this server through the visitor's browser
+      if self.headers.get("Host") not in hosts:
+        return self.reply(403, "text/plain", "wrong host")
+      try:
+        with lock:
+          work()
+      except (KeyError, TypeError, ValueError):
+        self.reply(400, "application/json", json.dumps({"error": "The request is not valid."}))
+      except (MekoError, OSError) as exc:
+        self.reply(502, "application/json", json.dumps({"error": f"Meko did not answer as expected: {exc}"}))
+
+    def do_GET(self) -> None:
+      self.handle_safely(self.get)
+
+    def do_POST(self) -> None:
+      self.handle_safely(self.post)
+
+    def get(self) -> None:
+      if self.path == "/":
+        self.reply(200, "text/html", PAGE.read_text())
+      elif self.path == "/api/state":
+        self.reply(200, "application/json", json.dumps(audit.state(desk)))
+      elif self.path == "/audit":
+        self.reply(200, "text/html", audit.report(audit.state(desk)))
+      else:
+        self.reply(404, "text/plain", "not found")
+
+    def post(self) -> None:
+      if self.path != "/api/recall" or self.headers.get("Content-Type") != "application/json":
+        return self.reply(404, "text/plain", "not found")
+      size = int(self.headers["Content-Length"])
+      if size > 20_000:
+        raise ValueError
+      ask = json.loads(self.rfile.read(size))
+      memory, text, why = (str(ask[k]).strip() for k in ("memory", "text", "why"))
+      if not (memory and text and why):
+        raise ValueError
+      self.reply(200, "application/json", json.dumps(desk.recall(memory, text, why, demo.DECIDERS)))
+
+    def log_message(self, *args) -> None:
+      pass
+
+  return Handler
+
+
+def main() -> None:
+  p = argparse.ArgumentParser(prog="factback")
+  p.add_argument("--datapack", help="open this datapack; without it, a new one is filled with the example")
+  p.add_argument("--port", type=int, default=8900)
+  a = p.parse_args()
+  if a.datapack:
+    desk = Desk.open(Meko(), a.datapack)
+  else:
+    desk = Desk.create(Meko(), "factback-example")
+    demo.fill(desk)
+  server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port))
+  print(f"Factback is at http://127.0.0.1:{a.port} (datapack {desk.datapack})", flush=True)
+  server.serve_forever()
+
+
+if __name__ == "__main__":
+  main()

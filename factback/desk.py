@@ -8,10 +8,13 @@ import json
 import uuid
 from typing import Any, Callable
 
-from recall.meko import Meko
+from factback.meko import Meko
 
-KIND = "recall/decision"
-NOTICE = "recall/notice"
+KIND = "factback/decision"
+FACT = "factback/fact"
+NOTICE = "factback/notice"
+RECALL = "factback/recall"
+MAX_DEPTH = 10  # how far a correction may travel through facts that decisions shared
 
 
 @dataclasses.dataclass
@@ -31,6 +34,7 @@ class Verdict:
   outcome: str  # what is compared when a decision is replayed
   reason: str
   used: list[str]  # ids of the facts that the decider says it relied on
+  shares: str = ""  # a fact that other agents may rely on because of this decision
 
 
 Decider = Callable[[dict[str, Any], list[Fact]], Verdict]
@@ -50,10 +54,24 @@ class Desk:
     home = meko.call("conversation_create", agent_id="recall", session_id="recall", title="Recall", datapack_id=pack)
     return cls(meko, pack, home["id"])
 
-  def learn(self, author: str, text: str) -> str:
-    """An agent shares a fact. Returns the memory's id."""
+  @classmethod
+  def open(cls, meko: Meko, datapack: str) -> "Desk":
+    """Opens a datapack that `create` made. Meko returns the same conversation for the same session id."""
+    home = meko.call("conversation_create", agent_id="recall", session_id="recall", title="Recall", datapack_id=datapack)
+    return cls(meko, datapack, home["id"])
+
+  def learn(self, author: str, text: str, source: str = "") -> str:
+    """An agent shares a fact. Returns the memory's id. `source` is the case whose decision produced the fact."""
     row = self.meko.call("memory_add", text=text, agent_id=author, conversation_id=self.home, datapack_id=self.datapack)
-    return row["results"][0]["id"]
+    memory = row["results"][0]["id"]
+    self.save(self.home, "recall", f"{author} shared a fact", text,
+              {"kind": FACT, "memory": memory, "author": author, "text": text, "source": source})
+    return memory
+
+  def current(self, memory: str) -> Fact:
+    """Reads a fact as it is in Meko now."""
+    return Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
+                                    datapack_id=self.datapack))
 
   def facts(self, agent: str, query: str, conversation: str, limit: int = 6) -> list[Fact]:
     found = self.meko.call("memory_search", query=query, agent_id=agent, conversation_id=conversation,
@@ -72,6 +90,7 @@ class Desk:
         "receipts": [dataclasses.asdict(f) | {"used": f.id in verdict.used} for f in facts],
         # an id that was never shown is a made-up source
         "unknown": sorted(set(verdict.used) - {f.id for f in facts}),
+        "shares": verdict.shares, "shared_as": self.learn(agent, verdict.shares, case["id"]) if verdict.shares else "",
     }
     self.save(chat, agent, f"Decide {case['id']}: {json.dumps(case)}", f"{verdict.outcome}. {verdict.reason}", record)
     return record
@@ -80,8 +99,8 @@ class Desk:
     self.meko.call("conversation_add_message", conversation_id=chat, agent_id=agent, datapack_id=self.datapack,
                    input=said, output=answered, reasoning=record.get("reason"), metadata=record)
 
-  def turns(self, kind: str) -> list[tuple[str, dict[str, Any]]]:
-    """Reads every saved record of one kind from Meko, with the conversation that holds it, oldest first."""
+  def history(self) -> list[tuple[str, str, dict[str, Any]]]:
+    """Reads every record from Meko, oldest first: when it was saved, its conversation, and the record."""
     chats, found, step = [], [], 50
     while True:
       page = self.meko.call("conversation_list", datapack_id=self.datapack, conversation_id=self.home, agent_id="recall",
@@ -96,36 +115,47 @@ class Desk:
         full = self.meko.call("conversation_get", conversation_id=chat["id"], agent_id=chat["agent_id"],
                               include_messages=True, limit=step, offset=offset, datapack_id=self.datapack)
         rows = full.get("messages") or []
-        found += [(x["created_at"], chat["id"], x["metadata"]) for x in rows if (x.get("metadata") or {}).get("kind") == kind]
+        found += [(x["created_at"], chat["id"], x["metadata"]) for x in rows
+                  if str((x.get("metadata") or {}).get("kind", "")).startswith("factback/")]
         offset += len(rows)
         if len(rows) < step:
           break
-    return [(c, m) for _, c, m in sorted(found, key=lambda x: x[0])]
+    return sorted(found, key=lambda x: x[0])
+
+  def turns(self, kind: str) -> list[tuple[str, dict[str, Any]]]:
+    """Returns every record of one kind with its conversation, oldest first."""
+    return [(chat, m) for _, chat, m in self.history() if m["kind"] == kind]
 
   def standing(self) -> list[tuple[str, dict[str, Any]]]:
     """Returns each decision as it stands now: as first made, or as the newest recall left it."""
-    now = {(chat, m["case"]["id"]): m for chat, m in self.turns(KIND)}
-    for chat, m in self.turns(NOTICE):
-      if "decision" in m:
+    now = {}
+    for _, chat, m in self.history():
+      if m["kind"] == KIND:
+        now[chat, m["case"]["id"]] = m
+      elif m["kind"] == NOTICE and "decision" in m:
         now[chat, m["case"]] = m["decision"]
     return [(chat, m) for (chat, _), m in now.items()]
 
-  def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider]) -> dict[str, Any]:
-    """Corrects a fact, then replays every decision that saw the wrong version.
+  def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider], parent: str = "", depth: int = 0) -> dict[str, Any]:
+    """Corrects a fact, then replays every decision that stands on any other version of it.
 
+    That includes decisions left behind by a recall that was interrupted, or by an edit made in Meko itself. Calling this
+    with the text the fact already has only checks for those.
     A decision is replayed twice with the facts it saw then: once unchanged, once with only this fact corrected. The
     unchanged replay is the control: a decider that does not repeat its own answer proves nothing, so a person decides.
+    When a decision that changes had shared a fact of its own, that fact is recalled in the same way.
     """
-    old = Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
-                                   datapack_id=self.datapack))
-    self.meko.call("memory_update", memory_id=memory, text=text, agent_id=old.author, conversation_id=self.home,
-                   datapack_id=self.datapack)
-    new = Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
-                                   datapack_id=self.datapack))
-    report = {"memory": memory, "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": []}
+    old = new = self.current(memory)
+    if text != old.text:
+      self.meko.call("memory_update", memory_id=memory, text=text, agent_id=old.author, conversation_id=self.home,
+                     datapack_id=self.datapack)
+      new = self.current(memory)
+    report = {"kind": RECALL, "id": uuid.uuid4().hex[:12], "parent": parent, "memory": memory, "author": old.author,
+              "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": []}
+    spread = []
     for chat, record in self.standing():
       report["checked"] += 1
-      seen = [x for x in record["receipts"] if x["id"] == memory and x["hash"] == old.hash]
+      seen = [x for x in record["receipts"] if x["id"] == memory and x["hash"] != new.hash]
       if not seen:
         continue
       facts = [Fact(x["id"], x["hash"], x["text"], x["author"]) for x in record["receipts"]]
@@ -141,17 +171,24 @@ class Desk:
       item = {
           "kind": NOTICE, "case": record["case"]["id"], "agent": record["agent"], "tell": record["tell"], "state": state,
           "was": record["outcome"], "now": replay.outcome, "reason": replay.reason, "said_used": seen[0]["used"],
-          "memory": memory, "old_hash": old.hash, "new_hash": new.hash,
+          "memory": memory, "saw": seen[0]["text"], "old_hash": seen[0]["hash"], "new_hash": new.hash, "recall": report["id"],
       }
       report["affected"].append(item)
       if state != "needs a person":
         # what stands from now on, so that a second correction of the same fact finds it again
-        receipts = [x | dataclasses.asdict(new) if x["id"] == memory else x for x in record["receipts"]]
-        item = item | {"decision": record | {"outcome": replay.outcome, "reason": replay.reason, "receipts": receipts}}
+        receipts = [dataclasses.asdict(f) | {"used": f.id in replay.used} for f in fixed]
+        item = item | {"decision": record | {"outcome": replay.outcome, "reason": replay.reason, "receipts": receipts, "shares": replay.shares}}
       said = {
           "changes": f"To {record['tell']}: {item['case']} was '{item['was']}' and is now '{item['now']}'. {replay.reason}",
           "stands": f"{item['case']} saw the wrong fact, but '{item['was']}' stands.",
           "needs a person": f"To {record['tell']}: please review {item['case']}. The replay did not repeat the first answer.",
       }[state]
       self.save(chat, record["agent"], f"Recall of memory {memory}: {why}", said, item)
+      if state != "needs a person" and record.get("shared_as") and replay.shares and replay.shares != record["shares"]:
+        spread.append((record["shared_as"], replay.shares, f"{item['case']} changed"))
+    self.save(self.home, "recall", f"Correct a fact: {old.text} -> {new.text}",
+              f"{len(report['affected'])} of {report['checked']} decisions saw it.", report)
+    # after the loop, so that a decision that saw both facts is replayed on top of this correction
+    if depth < MAX_DEPTH:
+      report = report | {"spread": [self.recall(m, t, w, deciders, report["id"], depth + 1) for m, t, w in spread]}
     return report
