@@ -4,6 +4,7 @@ import http.server
 import json
 import pathlib
 import threading
+import time
 
 from factback import audit, demo
 from factback.desk import Desk
@@ -81,7 +82,7 @@ def main() -> None:
   if a.datapack:
     desk = Desk.open(Meko(), a.datapack)
   else:
-    desk = Desk.create(Meko(), "factback-example")
+    desk = Desk.create(Meko(), f"factback-example-{time.strftime('%Y%m%d-%H%M%S')}")
     demo.fill(desk)
   server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port))
   print(f"Factback is at http://127.0.0.1:{a.port} (datapack {desk.datapack})", flush=True)
