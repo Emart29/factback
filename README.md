@@ -18,7 +18,14 @@ Entry for ContextCon, theme 7 "Show Your Work". In development.
     export MEKO_TOKEN=$(meko token)
     python -m factback
 
-This fills a new datapack with the purchase approval example and opens http://127.0.0.1:8900. The deciding agents in it are plain rules for now, not a model.
+This fills a new datapack with the purchase approval example and serves the screen at http://127.0.0.1:8900. The deciding agents follow plain rules, so no model is needed.
+
+To run them with an OpenAI model instead, which takes about 25 seconds to fill the example:
+
+    export OPENAI_API_KEY=...
+    python -m factback --agents model
+
+Three runs with `gpt-6-luna` made all 36 decisions as expected. After the correction, 35 of 36 were as expected and one went to a person, because its unchanged replay did not repeat the first answer. The three runs cost 2 cents together. Factback stops calling the model at $1; set `FACTBACK_BUDGET` to change that.
 
 ## Tests
 

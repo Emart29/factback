@@ -3,6 +3,7 @@
 Everything is stored in Meko: a fact is a memory, a decision is a saved conversation turn, and the receipt is in the
 turn's metadata. A receipt holds the memory's id and the hash of its text, so it names one version of one fact.
 """
+import concurrent.futures
 import dataclasses
 import json
 import uuid
@@ -153,6 +154,7 @@ class Desk:
     report = {"kind": RECALL, "id": uuid.uuid4().hex[:12], "parent": parent, "memory": memory, "author": old.author,
               "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": []}
     spread = []
+    cases = []
     for chat, record in self.standing():
       report["checked"] += 1
       seen = [x for x in record["receipts"] if x["id"] == memory and x["hash"] != new.hash]
@@ -160,8 +162,11 @@ class Desk:
         continue
       facts = [Fact(x["id"], x["hash"], x["text"], x["author"]) for x in record["receipts"]]
       fixed = [new if f.id == memory else f for f in facts]
-      decider = deciders[record["agent"]]
-      control, replay = decider(record["case"], facts), decider(record["case"], fixed)
+      cases.append((chat, record, seen, facts, fixed))
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:  # a model takes seconds, so the replays run side by side
+      replays = [[pool.submit(deciders[r["agent"]], r["case"], given) for given in (facts, fixed)] for _, r, _, facts, fixed in cases]
+      answers = [[f.result() for f in pair] for pair in replays]
+    for (chat, record, seen, _, fixed), (control, replay) in zip(cases, answers):
       if control.outcome != record["outcome"]:
         state = "needs a person"
       elif replay.outcome != record["outcome"]:

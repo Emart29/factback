@@ -15,6 +15,11 @@ FACTS = [
     ("legal-desk", "Cobalt Tools: insurance is valid until 15 May 2027."),
     ("finance-desk", "Orders above $5,000 need a manager."),
 ]
+# facts in free text, which only a model can weigh
+NOTES = [
+    ("legal-desk", "The maker recalled the anchor bolts that Acme Steel sells. Do not buy them until new ones are certified."),
+    ("site-desk", "Birch Timber: the last two deliveries of scaffold boards came more than a week late."),
+]
 ORDERS = [
     ("PO-201", "Acme Steel", 4200, "roof brackets", "Ngozi (stores)"),
     ("PO-202", "Acme Steel", 650, "floor plates", "Tunde (workshop)"),
@@ -67,12 +72,13 @@ def approver(case, facts):
 DECIDERS = {"vendor-checker": checker, "approver": approver}
 
 
-def fill(desk: Desk) -> None:
-  for author, text in FACTS:
+def fill(desk: Desk, deciders=None, notes=()) -> None:
+  deciders = deciders or DECIDERS
+  for author, text in [*FACTS, *notes]:
     desk.learn(author, text)
   for n, vendor in enumerate(dict.fromkeys(o[1] for o in ORDERS), 1):
-    desk.decide("vendor-checker", {"id": f"VC-{n}", "vendor": vendor, "title": f"Clear {vendor} as a vendor"},
-                f"{vendor} credit limit insurance", checker, "the approver")
+    desk.decide("vendor-checker", {"id": f"VC-{n}", "vendor": vendor, "title": f"Clear {vendor} as a vendor", "date": "26 December 2026"},
+                f"{vendor} credit limit insurance", deciders["vendor-checker"], "the approver")
   for key, vendor, amount, item, person in ORDERS:
     desk.decide("approver", {"id": key, "vendor": vendor, "amount": amount, "title": f"{item.capitalize()} from {vendor}, ${amount:,}"},
-                f"{vendor} cleared for orders; when an order needs a manager", approver, person)
+                f"{vendor} cleared for orders; when an order needs a manager; {item}", deciders["approver"], person)

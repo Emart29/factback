@@ -6,14 +6,14 @@ import pathlib
 import threading
 import time
 
-from factback import audit, demo
+from factback import audit, demo, model
 from factback.desk import Desk
 from factback.meko import Meko, MekoError
 
 PAGE = pathlib.Path(__file__).with_name("page.html")
 
 
-def handler(desk: Desk, port: int) -> type[http.server.BaseHTTPRequestHandler]:
+def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPRequestHandler]:
   hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
   lock = threading.Lock()  # one Meko session, one call at a time
 
@@ -37,8 +37,8 @@ def handler(desk: Desk, port: int) -> type[http.server.BaseHTTPRequestHandler]:
           work()
       except (KeyError, TypeError, ValueError):
         self.reply(400, "application/json", json.dumps({"error": "The request is not valid."}))
-      except (MekoError, OSError) as exc:
-        self.reply(502, "application/json", json.dumps({"error": f"Meko did not answer as expected: {exc}"}))
+      except (MekoError, model.ModelError, OSError) as exc:
+        self.reply(502, "application/json", json.dumps({"error": str(exc)}))
 
     def do_GET(self) -> None:
       self.handle_safely(self.get)
@@ -66,7 +66,7 @@ def handler(desk: Desk, port: int) -> type[http.server.BaseHTTPRequestHandler]:
       memory, text, why = (str(ask[k]).strip() for k in ("memory", "text", "why"))
       if not (memory and text and why):
         raise ValueError
-      self.reply(200, "application/json", json.dumps(desk.recall(memory, text, why, demo.DECIDERS)))
+      self.reply(200, "application/json", json.dumps(desk.recall(memory, text, why, deciders)))
 
     def log_message(self, *args) -> None:
       pass
@@ -78,13 +78,15 @@ def main() -> None:
   p = argparse.ArgumentParser(prog="factback")
   p.add_argument("--datapack", help="open this datapack; without it, a new one is filled with the example")
   p.add_argument("--port", type=int, default=8900)
+  p.add_argument("--agents", choices=["rules", "model"], default="rules", help="model needs OPENAI_API_KEY")
   a = p.parse_args()
+  deciders = model.DECIDERS if a.agents == "model" else demo.DECIDERS
   if a.datapack:
     desk = Desk.open(Meko(), a.datapack)
   else:
     desk = Desk.create(Meko(), f"factback-example-{time.strftime('%Y%m%d-%H%M%S')}")
-    demo.fill(desk)
-  server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port))
+    demo.fill(desk, deciders, demo.NOTES if a.agents == "model" else ())
+  server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port, deciders))
   print(f"Factback is at http://127.0.0.1:{a.port} (datapack {desk.datapack})", flush=True)
   server.serve_forever()
 
