@@ -1,0 +1,157 @@
+"""Decisions that keep a receipt for every shared fact they saw, and the recall of a fact that proves wrong.
+
+Everything is stored in Meko: a fact is a memory, a decision is a saved conversation turn, and the receipt is in the
+turn's metadata. A receipt holds the memory's id and the hash of its text, so it names one version of one fact.
+"""
+import dataclasses
+import json
+import uuid
+from typing import Any, Callable
+
+from recall.meko import Meko
+
+KIND = "recall/decision"
+NOTICE = "recall/notice"
+
+
+@dataclasses.dataclass
+class Fact:
+  id: str
+  hash: str
+  text: str
+  author: str
+
+  @classmethod
+  def read(cls, row: dict[str, Any]) -> "Fact":
+    return cls(row["id"], row["hash"], row["memory"], row.get("agent_id") or "")
+
+
+@dataclasses.dataclass
+class Verdict:
+  outcome: str  # what is compared when a decision is replayed
+  reason: str
+  used: list[str]  # ids of the facts that the decider says it relied on
+
+
+Decider = Callable[[dict[str, Any], list[Fact]], Verdict]
+
+
+class Desk:
+  """One shared datapack, the agents that decide with it, and the recall."""
+
+  def __init__(self, meko: Meko, datapack: str, home: str):
+    self.meko, self.datapack = meko, datapack
+    self.home = home  # the conversation that setup and recall calls are logged under
+
+  @classmethod
+  def create(cls, meko: Meko, name: str) -> "Desk":
+    boot = meko.call("conversation_create", agent_id="recall", session_id=f"setup-{uuid.uuid4()}", title=f"{name}: setup")
+    pack = meko.call("datapack_create", name=name, conversation_id=boot["id"])["datapack_id"]
+    home = meko.call("conversation_create", agent_id="recall", session_id="recall", title="Recall", datapack_id=pack)
+    return cls(meko, pack, home["id"])
+
+  def learn(self, author: str, text: str) -> str:
+    """An agent shares a fact. Returns the memory's id."""
+    row = self.meko.call("memory_add", text=text, agent_id=author, conversation_id=self.home, datapack_id=self.datapack)
+    return row["results"][0]["id"]
+
+  def facts(self, agent: str, query: str, conversation: str, limit: int = 6) -> list[Fact]:
+    found = self.meko.call("memory_search", query=query, agent_id=agent, conversation_id=conversation,
+                           datapack_id=self.datapack, limit=limit)
+    return [Fact.read(x) for x in found["results"]]
+
+  def decide(self, agent: str, case: dict[str, Any], query: str, decider: Decider, tell: str) -> dict[str, Any]:
+    """Makes one decision and saves it with its receipts. `tell` is the person who acts on it."""
+    chat = self.meko.call("conversation_create", agent_id=agent, session_id=f"{agent}/{case['id']}",
+                          title=f"{agent}: {case['id']}", datapack_id=self.datapack)["id"]
+    facts = self.facts(agent, query, chat)
+    verdict = decider(case, facts)
+    record = {
+        "kind": KIND, "case": case, "agent": agent, "tell": tell, "query": query,
+        "outcome": verdict.outcome, "reason": verdict.reason,
+        "receipts": [dataclasses.asdict(f) | {"used": f.id in verdict.used} for f in facts],
+        # an id that was never shown is a made-up source
+        "unknown": sorted(set(verdict.used) - {f.id for f in facts}),
+    }
+    self.save(chat, agent, f"Decide {case['id']}: {json.dumps(case)}", f"{verdict.outcome}. {verdict.reason}", record)
+    return record
+
+  def save(self, chat: str, agent: str, said: str, answered: str, record: dict[str, Any]) -> None:
+    self.meko.call("conversation_add_message", conversation_id=chat, agent_id=agent, datapack_id=self.datapack,
+                   input=said, output=answered, reasoning=record.get("reason"), metadata=record)
+
+  def turns(self, kind: str) -> list[tuple[str, dict[str, Any]]]:
+    """Reads every saved record of one kind from Meko, with the conversation that holds it, oldest first."""
+    chats, found, step = [], [], 50
+    while True:
+      page = self.meko.call("conversation_list", datapack_id=self.datapack, conversation_id=self.home, agent_id="recall",
+                            limit=step, offset=len(chats))
+      rows = page.get("conversations") or page.get("results") or []
+      chats += rows
+      if len(rows) < step:
+        break
+    for chat in chats:
+      offset = 0
+      while True:
+        full = self.meko.call("conversation_get", conversation_id=chat["id"], agent_id=chat["agent_id"],
+                              include_messages=True, limit=step, offset=offset, datapack_id=self.datapack)
+        rows = full.get("messages") or []
+        found += [(x["created_at"], chat["id"], x["metadata"]) for x in rows if (x.get("metadata") or {}).get("kind") == kind]
+        offset += len(rows)
+        if len(rows) < step:
+          break
+    return [(c, m) for _, c, m in sorted(found, key=lambda x: x[0])]
+
+  def standing(self) -> list[tuple[str, dict[str, Any]]]:
+    """Returns each decision as it stands now: as first made, or as the newest recall left it."""
+    now = {(chat, m["case"]["id"]): m for chat, m in self.turns(KIND)}
+    for chat, m in self.turns(NOTICE):
+      if "decision" in m:
+        now[chat, m["case"]] = m["decision"]
+    return [(chat, m) for (chat, _), m in now.items()]
+
+  def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider]) -> dict[str, Any]:
+    """Corrects a fact, then replays every decision that saw the wrong version.
+
+    A decision is replayed twice with the facts it saw then: once unchanged, once with only this fact corrected. The
+    unchanged replay is the control: a decider that does not repeat its own answer proves nothing, so a person decides.
+    """
+    old = Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
+                                   datapack_id=self.datapack))
+    self.meko.call("memory_update", memory_id=memory, text=text, agent_id=old.author, conversation_id=self.home,
+                   datapack_id=self.datapack)
+    new = Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
+                                   datapack_id=self.datapack))
+    report = {"memory": memory, "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": []}
+    for chat, record in self.standing():
+      report["checked"] += 1
+      seen = [x for x in record["receipts"] if x["id"] == memory and x["hash"] == old.hash]
+      if not seen:
+        continue
+      facts = [Fact(x["id"], x["hash"], x["text"], x["author"]) for x in record["receipts"]]
+      fixed = [new if f.id == memory else f for f in facts]
+      decider = deciders[record["agent"]]
+      control, replay = decider(record["case"], facts), decider(record["case"], fixed)
+      if control.outcome != record["outcome"]:
+        state = "needs a person"
+      elif replay.outcome != record["outcome"]:
+        state = "changes"
+      else:
+        state = "stands"
+      item = {
+          "kind": NOTICE, "case": record["case"]["id"], "agent": record["agent"], "tell": record["tell"], "state": state,
+          "was": record["outcome"], "now": replay.outcome, "reason": replay.reason, "said_used": seen[0]["used"],
+          "memory": memory, "old_hash": old.hash, "new_hash": new.hash,
+      }
+      report["affected"].append(item)
+      if state != "needs a person":
+        # what stands from now on, so that a second correction of the same fact finds it again
+        receipts = [x | dataclasses.asdict(new) if x["id"] == memory else x for x in record["receipts"]]
+        item = item | {"decision": record | {"outcome": replay.outcome, "reason": replay.reason, "receipts": receipts}}
+      said = {
+          "changes": f"To {record['tell']}: {item['case']} was '{item['was']}' and is now '{item['now']}'. {replay.reason}",
+          "stands": f"{item['case']} saw the wrong fact, but '{item['was']}' stands.",
+          "needs a person": f"To {record['tell']}: please review {item['case']}. The replay did not repeat the first answer.",
+      }[state]
+      self.save(chat, record["agent"], f"Recall of memory {memory}: {why}", said, item)
+    return report
