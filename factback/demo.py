@@ -4,6 +4,7 @@ The agents here are plain rules that stand in for a model. They use the same int
 """
 import re
 
+from factback import documents
 from factback.desk import Desk, Verdict
 
 FACTS = [
@@ -15,6 +16,7 @@ FACTS = [
     ("legal-desk", "Cobalt Tools: insurance is valid until 15 May 2027."),
     ("finance-desk", "Orders above $5,000 need a manager."),
 ]
+FILES = {"vendor-desk": "credit-limits.txt", "legal-desk": "insurance.txt", "finance-desk": "purchase-policy.txt"}
 # facts in free text, which only a model can weigh
 NOTES = [
     ("legal-desk", "The maker recalled the anchor bolts that Acme Steel sells. Do not buy them until new ones are certified."),
@@ -74,7 +76,12 @@ DECIDERS = {"vendor-checker": checker, "approver": approver}
 
 def fill(desk: Desk, deciders=None, notes=()) -> None:
   deciders = deciders or DECIDERS
-  for author, text in [*FACTS, *notes]:
+  for author, name in FILES.items():
+    text = "\n".join(t for a, t in FACTS if a == author) + "\n"
+    kept = documents.put(desk, author, name, text)
+    for line in documents.lines(text):
+      desk.learn(author, line, document={"name": name, "hash": kept, "line": line})
+  for author, text in notes:
     desk.learn(author, text)
   for n, vendor in enumerate(dict.fromkeys(o[1] for o in ORDERS), 1):
     desk.decide("vendor-checker", {"id": f"VC-{n}", "vendor": vendor, "title": f"Clear {vendor} as a vendor", "date": "26 December 2026"},

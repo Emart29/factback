@@ -17,6 +17,7 @@ NOTICE = "factback/notice"
 RECALL = "factback/recall"
 RULING = "factback/ruling"
 TOLD = "factback/told"
+DOCUMENT = "factback/document"
 MAX_DEPTH = 10  # how far a correction may travel through facts that decisions shared
 
 
@@ -69,12 +70,15 @@ class Desk:
     index.rebuild(self.standing())
     self.index = index
 
-  def learn(self, author: str, text: str, source: str = "") -> str:
-    """An agent shares a fact. Returns the memory's id. `source` is the case whose decision produced the fact."""
+  def learn(self, author: str, text: str, source: str = "", document: dict[str, str] | None = None) -> str:
+    """An agent shares a fact. Returns the memory's id.
+
+    `source` is the case whose decision produced the fact. `document` is the file and line it came from.
+    """
     row = self.meko.call("memory_add", text=text, agent_id=author, conversation_id=self.home, datapack_id=self.datapack)
     memory = row["results"][0]["id"]
     self.save(self.home, "recall", f"{author} shared a fact", text,
-              {"kind": FACT, "memory": memory, "author": author, "text": text, "source": source})
+              {"kind": FACT, "memory": memory, "author": author, "text": text, "source": source, "document": document})
     return memory
 
   def current(self, memory: str) -> Fact:
@@ -143,10 +147,10 @@ class Desk:
     """Returns every record of one kind with its conversation, oldest first."""
     return [(chat, m) for _, chat, m in self.history() if m["kind"] == kind]
 
-  def standing(self) -> list[tuple[str, dict[str, Any]]]:
+  def standing(self, history=None) -> list[tuple[str, dict[str, Any]]]:
     """Returns each decision as it stands now: as first made, or as the newest recall left it."""
     now = {}
-    for _, chat, m in self.history():
+    for _, chat, m in history if history is not None else self.history():
       decision = self.stands(m)
       if decision:
         now[chat, decision["case"]["id"]] = decision
@@ -180,7 +184,8 @@ class Desk:
     self.save(chat, record["agent"], f"Tell {person} about {case} ({how})", line,
               {"kind": TOLD, "case": case, "person": person, "line": line, "state": state, "how": how})
 
-  def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider], parent: str = "", depth: int = 0) -> dict[str, Any]:
+  def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider], parent: str = "", depth: int = 0,
+             document: dict[str, str] | None = None) -> dict[str, Any]:
     """Corrects a fact, then replays every decision that stands on any other version of it.
 
     That includes decisions left behind by a recall that was interrupted, or by an edit made in Meko itself. Calling this
@@ -195,7 +200,7 @@ class Desk:
                      datapack_id=self.datapack)
       new = self.current(memory)
     report = {"kind": RECALL, "id": uuid.uuid4().hex[:12], "parent": parent, "memory": memory, "author": old.author,
-              "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": []}
+              "was": old.text, "now": new.text, "why": why, "checked": 0, "affected": [], "document": document}
     spread = []
     cases = []
     if self.index:

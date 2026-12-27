@@ -14,6 +14,14 @@ Entry for ContextCon, theme 7 "Show Your Work". In development.
 - A person settles an unclear case on the screen, with a reason and their name. Later corrections are checked against that decision too, but only a person can change it.
 - "Explain this decision" tells one decision as a short story for a reader who is not technical. It is put together from the saved records, and no model writes it.
 
+## Files the facts came from
+
+Facts often come from a file, and a new version of it can make several of them wrong at once. Factback keeps each version in Meko as an artifact, which Meko names by the SHA-256 of its bytes, and each fact remembers the file and the line it came from.
+
+Open the file on the screen and give it the new version. Factback lists the facts whose line is gone, how many decisions saw each one, and the closest new line as a suggested correction. Nothing changes until you press the button. A fact that the new version does not mention at all stays on a list to check, on the screen and in the audit report.
+
+This works on text files, one fact to a line.
+
 ## Telling people
 
 After a correction, the screen lists who has to be told and the exact message. A person is told when what stands now differs from what they were last told, so nobody hears twice about one change. Nothing is sent until someone presses the button.
@@ -39,7 +47,7 @@ Meko holds every record. Factback can also keep a copy of the decisions and rece
     export MEKO_TOKEN=$(meko token)
     python -m factback
 
-This fills a new datapack with the purchase approval example and serves the screen at http://127.0.0.1:8900. The deciding agents follow plain rules, so no model is needed.
+This fills a new datapack with the purchase approval example, three source files included, and serves the screen at http://127.0.0.1:8900. The deciding agents follow plain rules, so no model is needed.
 
 To run them with an OpenAI model instead, which takes about 25 seconds to fill the example:
 

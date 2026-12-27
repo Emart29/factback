@@ -46,6 +46,8 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
 #result[hidden]{display:none}#result h2,#tell h2{margin:0 0 6px;font-size:20px}#result ul{margin:8px 0;padding-left:20px}
 #tell{margin:24px 28px 0;max-width:1184px;background:var(--paper);padding:18px 24px}#tell[hidden]{display:none}#tell ul{list-style:none;margin:12px 0;padding:0}#tell li{border-top:1px solid var(--line);padding:12px 0;display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between}#tell li p{margin:4px 0 0;white-space:pre-line;overflow-wrap:anywhere;flex:1 1 380px}#tell li strong{flex-basis:100%}
 @media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px}header{padding:16px}article{padding:20px 18px}#result,#tell{margin:16px 16px 0}nav{max-height:44vh;overflow:auto;border:1px solid var(--line)}}
+pre{background:#f2f6f3;padding:14px 16px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,Menlo,Consolas,monospace}
+form .tick{display:flex;gap:8px;align-items:center;margin:8px 0 0}form .tick input{width:18px;height:18px;margin:0}form>.facts{margin:8px 0 14px}small .link{padding:0;font-size:inherit}
 </style>
 <header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><a href="/audit" target="_blank">Audit report</a></header>
 <section id="result" role="status" hidden></section>
@@ -55,8 +57,10 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
 const $ = (q, at = document) => at.querySelector(q)
 const el = (tag, set = {}, ...kids) => { const n = Object.assign(document.createElement(tag), set); n.append(...kids.filter(k => k != null)); return n }
 const TAG = { changed: ['Changed', 'changed'], 'needs a person': ['Needs a person', 'person'], checked: ['Checked, stands', 'checked'], 'decided by a person': ['Decided by a person', 'checked'] }
-let data, open, form
+let data, open, form, paper
 const by = id => data.decisions.find(d => d.id === id)
+const file = name => data.files.find(f => f.name === name)
+const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`
 const fact = id => data.facts.find(f => f.id === id)
 const cap = s => s[0].toUpperCase() + s.slice(1)
 const tag = d => TAG[d.status] && el('span', { className: 'tag ' + TAG[d.status][1], textContent: TAG[d.status][0] })
@@ -73,17 +77,25 @@ function list() {
     el('h2', { textContent: 'Decided by the ' + a.replace('-', ' ') }),
     el('ul', {}, ...data.decisions.filter(d => d.agent === a).map(d => {
       const b = el('button', { type: 'button', onclick: () => show(d.id, true) }, el('span', { textContent: d.title }), tag(d), el('small', { textContent: `${d.id}: ${d.now.outcome}` }))
-      b.setAttribute('aria-current', d.id === open)
+      b.setAttribute('aria-current', d.id === open && !paper)
       return el('li', {}, b)
-    }))]))
+    }))]),
+    ...(data.files.length ? [el('h2', { textContent: 'Files the facts came from' }), el('ul', {}, ...data.files.map(f => {
+      const n = f.unsupported.length
+      const b = el('button', { type: 'button', onclick: () => showFile(f.name, true) }, el('span', { textContent: f.name }),
+        n ? el('span', { className: 'tag person', textContent: count(n, 'fact to check', 'facts to check') }) : null,
+        el('small', { textContent: `Filed by the ${f.author.replace('-', ' ')}, ${count(f.versions, 'version', 'versions')}` }))
+      b.setAttribute('aria-current', f.name === paper)
+      return el('li', {}, b)
+    }))] : []))
 }
 function row(x) {
   const f = fact(x.id), now = f ? f.text : x.text
   const text = el('div', {}, now !== x.text ? el('s', { textContent: x.text }) : null, now !== x.text ? el('br') : null, now,
-    el('small', { textContent: `Shared by the ${x.author.replace('-', ' ')}` }))
+    el('small', { textContent: `Shared by the ${x.author.replace('-', ' ')}${f?.document ? ', from ' : ''}` }, f?.document ? el('button', { type: 'button', className: 'link', textContent: f.document.name, onclick: () => showFile(f.document.name, true) }) : null))
   const li = el('li', {}, text)
   if (f && f.source) li.append(el('button', { type: 'button', className: 'link', textContent: `See ${f.source}, where this came from`, onclick: () => show(f.source, true) }))
-  else if (f && !f.gone) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; show(open); $('textarea')?.focus() } }))
+  else if (f && !f.gone) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; paper ? showFile(paper) : show(open); $('.facts textarea')?.focus() } }))
   if (form === x.id) li.append(correct(f))
   return li
 }
@@ -109,13 +121,54 @@ function decide(d) {
     catch (x) { said.textContent = x.message; go.disabled = false }
   } }, field('Decision', pick), shares && field('What the other agents are told', shares), field('Reason', why), field('Your name', person), go, said)
 }
+function showFile(name, jump) {
+  if (jump) form = null
+  paper = name; list()
+  const f = file(name), lost = f.unsupported.map(fact), from = data.facts.filter(x => x.document?.name === name)
+  const text = el('textarea', { rows: 6, value: f.text, required: true }), pick = el('input', { type: 'file', accept: '.txt,.md,.csv,text/*' })
+  pick.onchange = async () => { if (pick.files[0]) text.value = await pick.files[0].text() }
+  const go = el('button', { className: 'go', textContent: 'Compare' }), said = el('p', { role: 'alert' }), next = el('div')
+  text.oninput = () => next.replaceChildren()
+  const compare = el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; said.textContent = ''; next.replaceChildren()
+    try { next.replaceChildren(review(await ask('/api/compare', { name, text: text.value }), text.value)); next.scrollIntoView({ block: 'nearest' }) }
+    catch (x) { said.textContent = x.message }
+    go.disabled = false
+  } }, el('label', {}, 'Open the new version', pick), el('label', {}, 'or change the text here', text), go, said)
+  $('article').replaceChildren(...[
+    el('h2', { textContent: name }),
+    el('p', { className: 'who', textContent: `Filed by the ${f.author.replace('-', ' ')}. ${count(from.length, 'fact comes', 'facts come')} from it. Fingerprint ${f.hash.slice(0, 16)}` }),
+    lost.length ? el('h3', { textContent: 'The newest version no longer says this' }) : null,
+    lost.length ? el('ul', { className: 'facts' }, ...lost.map(x => row(x))) : null,
+    el('h3', { textContent: 'Newest version' }), el('pre', { textContent: f.text }),
+    el('h3', { textContent: 'Did you get a new version?' }), compare, next].filter(Boolean))
+  if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
+}
+function review(found, text) {
+  if (!found.facts.length) found.none = true
+  const why = el('input', { required: true, maxLength: 300 }), said = el('p', { role: 'alert' }), go = el('button', { className: 'go' })
+  const rows = found.facts.map(f => {
+    const on = el('input', { type: 'checkbox', checked: !!f.line, disabled: !f.line, onchange: () => name() }), now = el('input', { value: f.text, required: !!f.line, disabled: !f.line })
+    return { f, on, now, li: el('li', {}, el('div', {}, el('s', { textContent: f.was }), el('small', { textContent: `${count(f.decisions, 'decision', 'decisions')} saw this` }),
+      f.line ? el('label', { className: 'tick' }, on, 'Correct it to') : el('p', { textContent: 'The new version has nothing like it. It stays on the list of facts to check.' }), f.line ? now : null)) }
+  })
+  const name = () => { const n = rows.filter(r => r.on.checked).length; rows.forEach(r => { r.now.disabled = !r.on.checked }); go.textContent = n ? `File it and correct ${count(n, 'fact', 'facts')}` : 'File the new version' }
+  name()
+  return el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = 'Rechecking decisions…'; said.textContent = ''
+    const fixes = rows.filter(r => r.on.checked).map(r => ({ memory: r.f.memory, hash: r.f.hash, line: r.f.line, text: r.now.value }))
+    try { const done = await ask('/api/file', { name: found.name, base: found.base, text, why: why.value, fixes }); await load(); if (done.length) outcome({ affected: [], spread: done }) }
+    catch (x) { said.textContent = x.message; go.disabled = false; name() }
+  } }, el('strong', { textContent: found.none ? 'Every fact from this file is still in the new version.' : `The new version no longer supports ${count(found.facts.length, 'fact', 'facts')}` }),
+    el('ul', { className: 'facts' }, ...rows.map(r => r.li)), el('label', {}, 'Where the new version came from', why), go, said)
+}
 function outcome(report) {
   const all = [], walk = r => { all.push(...r.affected); r.spread.forEach(walk) }; walk(report)
   const ids = [...new Set(all.map(x => x.case))]
   const moved = ids.filter(i => all.some(x => x.case === i && x.state !== 'stands')).map(by)
   $('#result').hidden = false
   $('#result').replaceChildren(
-    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw this fact changed or need a review` : `All ${ids.length} decisions that saw this fact still stand` }),
+    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw what was corrected changed or need a review` : `All ${ids.length} decisions that saw what was corrected still stand` }),
     el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `${d.id}, ${d.title}`, onclick: () => show(d.id, true) }),
       d.status === 'needs a person' ? ': please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
 )
@@ -138,7 +191,7 @@ function tell(failed = []) {
 }
 function show(id, jump) {
   if (id !== open) form = null
-  open = id; list()
+  open = id; paper = null; list()
   const d = by(id), used = d.now.receipts.filter(x => x.used), rest = d.now.receipts.filter(x => !x.used), moved = d.now.outcome !== d.first.outcome
   $('article').replaceChildren(...[
     el('h2', { textContent: d.title }),
@@ -161,7 +214,7 @@ function show(id, jump) {
   ].filter(Boolean))
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }
-async function load() { data = await ask('/api/state'); tell(); show(open || data.decisions.at(-1).id) }
+async function load() { data = await ask('/api/state'); tell(); paper ? showFile(paper) : show(open || data.decisions.at(-1).id) }
 load().catch(e => $('article').replaceChildren(el('p', { textContent: e.message })))
 </script>
 </html>

@@ -8,7 +8,7 @@ import threading
 import urllib.parse
 import time
 
-from factback import audit, demo, model, notify
+from factback import audit, demo, documents, model, notify
 from factback.desk import Desk
 from factback.meko import Meko, MekoError
 
@@ -38,6 +38,8 @@ def handler(desk: Desk, port: int, deciders: dict, people: dict[str, str] | None
       try:
         with lock:
           work()
+      except documents.Changed as exc:
+        self.reply(409, "application/json", json.dumps({"error": str(exc)}))
       except (KeyError, TypeError, ValueError):
         self.reply(400, "application/json", json.dumps({"error": "The request is not valid."}))
       except (MekoError, model.ModelError, OSError) as exc:
@@ -71,12 +73,23 @@ def handler(desk: Desk, port: int, deciders: dict, people: dict[str, str] | None
         self.reply(404, "text/plain", "not found")
 
     def post(self) -> None:
-      if self.path not in ("/api/recall", "/api/rule", "/api/send", "/api/told") or self.headers.get("Content-Type") != "application/json":
+      if self.path not in ("/api/recall", "/api/rule", "/api/send", "/api/told", "/api/compare", "/api/file") or self.headers.get("Content-Type") != "application/json":
         return self.reply(404, "text/plain", "not found")
       size = int(self.headers["Content-Length"])
-      if size > 20_000:
+      if size > (400_000 if self.path in ("/api/compare", "/api/file") else 20_000):
         raise ValueError
       ask = json.loads(self.rfile.read(size))
+      if self.path in ("/api/compare", "/api/file"):
+        name, text = str(ask["name"]), str(ask["text"])
+        if not text.strip():
+          raise ValueError
+        if self.path == "/api/compare":
+          return self.reply(200, "application/json", json.dumps(documents.compare(desk, name, text)))
+        why = str(ask["why"]).strip()
+        if not why:
+          raise ValueError
+        fixes = [{k: str(f[k]) for k in ("memory", "hash", "text", "line")} for f in ask["fixes"]]
+        return self.reply(200, "application/json", json.dumps(documents.replace(desk, name, text, str(ask["base"]), fixes, why, deciders)))
       if self.path == "/api/send":
         return self.reply(200, "application/json", json.dumps(notify.send(desk, audit.state(desk)["notices"], people)))
       if self.path == "/api/told":

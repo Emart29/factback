@@ -3,6 +3,7 @@ import datetime
 import html
 from typing import Any
 
+from factback import documents
 from factback.desk import FACT, KIND, NOTICE, RECALL, RULING, TOLD, Desk
 from factback.meko import MekoError
 from factback.notify import pending
@@ -10,7 +11,8 @@ from factback.notify import pending
 
 def state(desk: Desk) -> dict[str, Any]:
   facts, decisions, recalls = {}, {}, []
-  for when, _, m in desk.history():
+  history = desk.history()
+  for when, _, m in history:
     if m["kind"] == FACT:
       facts[m["memory"]] = {"id": m["memory"], "author": m["author"], "source": m["source"], "text": m["text"], "was": [],
                             "when": when}
@@ -51,7 +53,13 @@ def state(desk: Desk) -> dict[str, Any]:
       {"case": d["id"], "memory": x["id"], "saw": x["text"], "now": facts[x["id"]]["text"]}
       for d in decisions.values() for x in d["now"]["receipts"] if x["id"] in hashes and x["hash"] != hashes[x["id"]]
   ]
-  s = {"facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
+  origin = documents.origins(history)
+  for key in origin.keys() & facts.keys():
+    facts[key]["document"] = origin[key]
+  files = documents.files(desk, history)
+  for name, f in files.items():
+    f["unsupported"] = documents.unsupported(origin, {k: v["text"] for k, v in facts.items() if "gone" not in v}, name, f["text"])
+  s = {"files": list(files.values()), "facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
   return s | {"notices": pending(s)}
 
 
@@ -82,7 +90,9 @@ def explain(s: dict[str, Any], case: str) -> list[tuple[str, list[str]]]:
   for x in used:
     source = made.get(facts.get(x["id"], {}).get("source"))
     origin = f" That came from an earlier decision, {source['id']} ({source['title']})." if source else ""
-    saw.append(f"\u201c{x['text']}\u201d The {x['author'].replace('-', ' ')} shared this.{origin}")
+    paper = facts.get(x["id"], {}).get("document")
+    shared = f"shared this from the file {paper['name']}" if paper else "shared this"
+    saw.append(f"\u201c{x['text']}\u201d The {x['author'].replace('-', ' ')} {shared}.{origin}")
   if first["unknown"]:
     saw.append(f"It also named {len(first['unknown'])} source it was never shown, so read its reason with care.")
   steps += [("What the agent knew", saw), ("What it decided", [f"{first['outcome'].capitalize()}. {first['reason']}"])]
@@ -133,8 +143,10 @@ def report(s: dict[str, Any]) -> str:
   hidden = [d for d in made if any(e.get("state") == "changes" and not e["said_used"] for e in d["events"])]
   invented = [d for d in made if d["first"]["unknown"]]
   count = lambda status: sum(d["status"] == status for d in made)
+  lost = {k for f in s["files"] for k in f["unsupported"]}
+  paper = {f["id"]: f["document"]["name"] for f in s["facts"] if f.get("document")}
   receipts = [
-      [d["id"], x["text"], x["author"], "yes" if x["used"] else "no", x["id"][:8], x["hash"][:8]]
+      [d["id"], x["text"], x["author"], paper.get(x["id"], ""), "yes" if x["used"] else "no", x["id"][:8], x["hash"][:8]]
       for d in made for x in d["first"]["receipts"]
   ]
   return f"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width">
@@ -148,6 +160,7 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
 <h2>Checks</h2>{table(["Check", "Result"], [
     ["Decisions that stand on a fact that has since changed", ", ".join(sorted({x["case"] for x in s["stale"]})) or "none"],
     ["People who have not been told of a change yet", ", ".join(n["person"] for n in s["notices"]) or "none"],
+    ["Facts that their file no longer says", ", ".join(f["text"] for f in s["facts"] if f["id"] in lost) or "none"],
     ["Decisions that named a source they were never shown", ", ".join(d["id"] for d in invented) or "none"],
     ["Decisions that changed with a fact the agent did not say it used", ", ".join(d["id"] for d in hidden) or "none"],
     ["Decisions made without any fact", ", ".join(d["id"] for d in made if not d["first"]["receipts"]) or "none"],
@@ -164,5 +177,7 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
     [day(t["when"]), t["person"], d["id"], t["line"], t["how"]] for d in made for t in d["told"]])}
 <h2>Decided by a person</h2>{table(["When", "Case", "Person", "Was", "Now", "Reason"], [
     [day(e["when"]), d["id"], e["person"], e["was"], e["now"], e["reason"]] for d in made for e in d["events"] if e["kind"] == RULING])}
+<h2>Files</h2>{table(["File", "Filed by", "Newest version", "Versions", "Fingerprint", "Facts taken from it"], [
+    [f["name"], f["author"], day(f["when"]), f["versions"], f["hash"][:16], sum(x == f["name"] for x in paper.values())] for f in s["files"]])}
 <h2>Receipts</h2><p>What each decision was shown when it was made. The last two columns are the start of the memory's id in Meko and of
-the fingerprint of its text.</p>{table(["Case", "Fact", "Shared by", "Agent said it used it", "Memory", "Version"], receipts)}</html>"""
+the fingerprint of its text.</p>{table(["Case", "Fact", "Shared by", "From file", "Agent said it used it", "Memory", "Version"], receipts)}</html>"""
