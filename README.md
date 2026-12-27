@@ -56,6 +56,19 @@ To run them with an OpenAI model instead, which takes about 25 seconds to fill t
 
 Three runs with `gpt-6-luna` made all 36 decisions as expected. After the correction, 35 of 36 were as expected and one went to a person, because its unchanged replay did not repeat the first answer. The three runs cost 2 cents together. Factback stops calling the model at $1; set `FACTBACK_BUDGET` to change that.
 
+### On Meko Cloud
+
+Make a key under Settings, API Keys, then:
+
+    export MEKO_URL=https://mcp.mekodata.ai/mcp
+    export MEKO_TOKEN=mko_tkn_...
+
+The whole example was run there on 27 December 2026: all 12 decisions came out as they do on a local Meko, and one new version of a file changed the same 4. Filling the example takes about 40 seconds and uses 21 memory searches of the free plan. Three things differ from a local Meko, and Factback handles each:
+
+- A saved turn can be read only about 6 seconds later. Until then Factback counts it from its own memory, so a recall cannot miss a decision that was just made.
+- Meko Cloud writes memories of its own from the conversations. Nobody shared those, and one can repeat a fact after it was corrected, so no decision may rest on them. The audit report counts them.
+- A session id is shared by all datapacks of an account, so Factback puts the datapack's id into it.
+
 ## Tests
 
 They run against a real Meko, on this computer or in Meko Cloud:

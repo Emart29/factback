@@ -225,3 +225,52 @@ def test_a_decision_is_explained_from_its_records(desk):
   assert "said it did not use" in text["What happened after"][0] and "changed from approve to refuse" in text["What happened after"][1]
   assert text["Where it stands now"][0].startswith("Refuse.")
   assert "<li><h2>The question</h2>" in audit.explain_page(s, "PO-201")
+
+
+def test_a_record_that_meko_does_not_show_yet_still_counts(desk, monkeypatch):
+  """Meko Cloud shows a saved turn only seconds later. A recall in between must not miss the decision."""
+  acme = desk.learn("vendor-desk", "Acme credit limit is $9000")
+  buy(desk, 1, "Acme", 8000)
+  real, late = desk.meko.call, [True]
+
+  def slow(tool, /, **args):
+    reply = real(tool, **args)
+    return reply | {"messages": []} if tool == "conversation_get" and late[0] else reply
+
+  monkeypatch.setattr(desk.meko, "call", slow)
+  report = desk.recall(acme, "Acme credit limit is $900", "typing error", {"approver": limit_rule})
+  assert [(x["case"], x["state"]) for x in report["affected"]] == [("PO-1", "changes")]
+  assert audit.state(desk)["waiting"] == 4
+  before = [m for _, _, m in desk.history()]
+  late[0] = False
+  assert [m for _, _, m in desk.history()] == before and not desk.waiting  # the same records in the same order, once each
+
+
+def test_a_memory_that_nobody_shared_is_no_ground_for_a_decision(desk):
+  # stands in for the notes that Meko Cloud writes itself, which are closer to the question than the fact is
+  for n in range(9):
+    desk.meko.call("memory_add", text=f"Acme credit limit is $99999 said note {n}", agent_id="approver", conversation_id=desk.home,
+                   datapack_id=desk.datapack)
+  acme = desk.learn("vendor-desk", "Acme credit limit is $900")
+  record = buy(desk, 1, "Acme", 8000)
+  assert record["outcome"] == "refuse"
+  assert [x["id"] for x in record["receipts"]] == [acme] and len(record["aside"]) == 9
+  assert "kept out of every decision</td><td>9" in audit.report(audit.state(desk))
+
+
+def test_a_fact_from_another_desk_is_known(desk):
+  other = Desk.open(desk.meko, desk.datapack)
+  other.learn("vendor-desk", "Acme credit limit is $9000")
+  assert buy(desk, 1, "Acme", 8000)["outcome"] == "approve"
+
+
+def test_two_desks_do_not_share_a_conversation(desk):
+  other = Desk.create(desk.meko, f"test-{uuid.uuid4().hex[:8]}")
+  try:
+    assert other.home != desk.home
+    for d in (desk, other):
+      d.learn("vendor-desk", "Acme credit limit is $9000")
+      buy(d, 1, "Acme", 8000)
+    assert not {chat for _, chat, _ in desk.history()} & {chat for _, chat, _ in other.history()}
+  finally:
+    other.meko.call("datapack_delete", datapack_id=other.datapack, conversation_id=other.home)

@@ -88,4 +88,4 @@ def fill(desk: Desk, deciders=None, notes=()) -> None:
                 f"{vendor} credit limit insurance", deciders["vendor-checker"], "the approver")
   for key, vendor, amount, item, person in ORDERS:
     desk.decide("approver", {"id": key, "vendor": vendor, "amount": amount, "title": f"{item.capitalize()} from {vendor}, ${amount:,}"},
-                f"{vendor} cleared for orders; when an order needs a manager; {item}", deciders["approver"], person)
+                [f"{vendor} cleared for orders; {item}", "when an order needs a manager"], deciders["approver"], person)

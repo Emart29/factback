@@ -1,4 +1,5 @@
 """Reads back everything that Meko holds about the decisions, for the screen and for the audit report."""
+import concurrent.futures
 import datetime
 import html
 from typing import Any
@@ -41,9 +42,11 @@ def state(desk: Desk) -> dict[str, Any]:
         facts[m["memory"]]["was"].append(m["was"])
 
   hashes = {}
+  with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    reads = {key: pool.submit(desk.current, key) for key in facts}
   for key, fact in facts.items():
     try:
-      now = desk.current(key)
+      now = reads[key].result()
       fact["text"], hashes[key] = now.text, now.hash
     except MekoError as exc:
       if "not_found" not in str(exc):
@@ -59,7 +62,7 @@ def state(desk: Desk) -> dict[str, Any]:
   files = documents.files(desk, history)
   for name, f in files.items():
     f["unsupported"] = documents.unsupported(origin, {k: v["text"] for k, v in facts.items() if "gone" not in v}, name, f["text"])
-  s = {"files": list(files.values()), "facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
+  s = {"files": list(files.values()), "facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale, "waiting": len(desk.waiting)}
   return s | {"notices": pending(s)}
 
 
@@ -163,6 +166,8 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
     ["Facts that their file no longer says", ", ".join(f["text"] for f in s["facts"] if f["id"] in lost) or "none"],
     ["Decisions that named a source they were never shown", ", ".join(d["id"] for d in invented) or "none"],
     ["Decisions that changed with a fact the agent did not say it used", ", ".join(d["id"] for d in hidden) or "none"],
+    ["Records that Meko accepted and does not show yet", s["waiting"] or "none"],
+    ["Memories that Meko wrote itself, kept out of every decision", len({x for d in made for x in d["first"].get("aside", [])}) or "none"],
     ["Decisions made without any fact", ", ".join(d["id"] for d in made if not d["first"]["receipts"]) or "none"],
 ])}
 <h2>Decisions</h2>{table(["Case", "Agent", "Made", "First answer", "Answer now", "State", "Reason now"], [

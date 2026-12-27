@@ -5,7 +5,9 @@ turn's metadata. A receipt holds the memory's id and the hash of its text, so it
 """
 import concurrent.futures
 import dataclasses
+import datetime
 import json
+import threading
 import uuid
 from typing import Any, Callable
 
@@ -18,6 +20,7 @@ RECALL = "factback/recall"
 RULING = "factback/ruling"
 TOLD = "factback/told"
 DOCUMENT = "factback/document"
+WIDE = 50  # how many memories one search reads, so that Meko's own notes cannot push a fact out
 MAX_DEPTH = 10  # how far a correction may travel through facts that decisions shared
 
 
@@ -51,18 +54,23 @@ class Desk:
     self.meko, self.datapack = meko, datapack
     self.home = home  # the conversation that setup and recall calls are logged under
     self.index = None
+    self.waiting = {}  # records that Meko accepted and does not show yet, by message id
+    self.clock, self.last = threading.Lock(), ""
+    self.shared = set()  # memories that this desk knows somebody shared
 
   @classmethod
   def create(cls, meko: Meko, name: str) -> "Desk":
     boot = meko.call("conversation_create", agent_id="recall", session_id=f"setup-{uuid.uuid4()}", title=f"{name}: setup")
     pack = meko.call("datapack_create", name=name, conversation_id=boot["id"])["datapack_id"]
-    home = meko.call("conversation_create", agent_id="recall", session_id="recall", title="Recall", datapack_id=pack)
-    return cls(meko, pack, home["id"])
+    return cls.open(meko, pack)
 
   @classmethod
   def open(cls, meko: Meko, datapack: str) -> "Desk":
-    """Opens a datapack that `create` made. Meko returns the same conversation for the same session id."""
-    home = meko.call("conversation_create", agent_id="recall", session_id="recall", title="Recall", datapack_id=datapack)
+    """Opens a datapack that `create` made. Meko returns the same conversation for the same session id.
+
+    In Meko Cloud that holds across all datapacks of an account, so the session id names the datapack.
+    """
+    home = meko.call("conversation_create", agent_id="recall", session_id=f"{datapack}/recall", title="Recall", datapack_id=datapack)
     return cls(meko, datapack, home["id"])
 
   def attach(self, index) -> None:
@@ -77,6 +85,7 @@ class Desk:
     """
     row = self.meko.call("memory_add", text=text, agent_id=author, conversation_id=self.home, datapack_id=self.datapack)
     memory = row["results"][0]["id"]
+    self.shared.add(memory)
     self.save(self.home, "recall", f"{author} shared a fact", text,
               {"kind": FACT, "memory": memory, "author": author, "text": text, "source": source, "document": document})
     return memory
@@ -86,21 +95,37 @@ class Desk:
     return Fact.read(self.meko.call("memory_get_by_id", memory_id=memory, agent_id="recall", conversation_id=self.home,
                                     datapack_id=self.datapack))
 
-  def facts(self, agent: str, query: str, conversation: str, limit: int = 6) -> list[Fact]:
-    found = self.meko.call("memory_search", query=query, agent_id=agent, conversation_id=conversation,
-                           datapack_id=self.datapack, limit=limit)
-    return [Fact.read(x) for x in found["results"]]
+  def facts(self, agent: str, query: str | list[str], conversation: str, limit: int = 6) -> tuple[list[Fact], list[str]]:
+    """Returns the shared facts that fit, and the ids of other memories that were set aside.
 
-  def decide(self, agent: str, case: dict[str, Any], query: str, decider: Decider, tell: str) -> dict[str, Any]:
+    Meko Cloud also writes memories of its own from the conversations it stores. Nobody shared those, and one can repeat a
+    fact long after it was corrected, so no decision may rest on them. Several queries each get their own places.
+    """
+    queries = [query] if isinstance(query, str) else query
+    each = limit if len(queries) == 1 else limit // len(queries) + 1
+    facts, aside = {}, {}
+    for q in queries:
+      rows = self.meko.call("memory_search", query=q, agent_id=agent, conversation_id=conversation, datapack_id=self.datapack,
+                            limit=WIDE)["results"]
+      # Meko marks what it wrote itself. Any other unknown memory may come from another desk, so the records decide.
+      if any(x["id"] not in self.shared and "attributed_to" not in x for x in rows):
+        self.shared |= {m["memory"] for _, m in self.turns(FACT)}
+      known = [x for x in rows if x["id"] in self.shared]
+      facts |= {x["id"]: Fact.read(x) for x in known[:each]}
+      aside |= {x["id"]: None for x in rows if x["id"] not in self.shared}
+    return list(facts.values()), list(aside)
+
+  def decide(self, agent: str, case: dict[str, Any], query: str | list[str], decider: Decider, tell: str) -> dict[str, Any]:
     """Makes one decision and saves it with its receipts. `tell` is the person who acts on it."""
-    chat = self.meko.call("conversation_create", agent_id=agent, session_id=f"{agent}/{case['id']}",
+    chat = self.meko.call("conversation_create", agent_id=agent, session_id=f"{self.datapack}/{agent}/{case['id']}",
                           title=f"{agent}: {case['id']}", datapack_id=self.datapack)["id"]
-    facts = self.facts(agent, query, chat)
+    facts, aside = self.facts(agent, query, chat)
     verdict = decider(case, facts)
     record = {
         "kind": KIND, "case": case, "agent": agent, "tell": tell, "query": query,
         "outcome": verdict.outcome, "reason": verdict.reason,
         "receipts": [dataclasses.asdict(f) | {"used": f.id in verdict.used} for f in facts],
+        "aside": aside,
         # an id that was never shown is a made-up source
         "unknown": sorted(set(verdict.used) - {f.id for f in facts}),
         "shares": verdict.shares, "shared_as": self.learn(agent, verdict.shares, case["id"]) if verdict.shares else "",
@@ -108,9 +133,21 @@ class Desk:
     self.save(chat, agent, f"Decide {case['id']}: {json.dumps(case)}", f"{verdict.outcome}. {verdict.reason}", record)
     return record
 
+  def stamp(self) -> str:
+    """Returns the time, always later than the time before, so that records can be put in the order they were made."""
+    with self.clock:
+      now = datetime.datetime.now(datetime.timezone.utc)
+      if self.last:
+        now = max(now, datetime.datetime.fromisoformat(self.last) + datetime.timedelta(microseconds=1))
+      self.last = now.isoformat(timespec="microseconds")
+      return self.last
+
   def save(self, chat: str, agent: str, said: str, answered: str, record: dict[str, Any]) -> None:
-    self.meko.call("conversation_add_message", conversation_id=chat, agent_id=agent, datapack_id=self.datapack,
-                   input=said, output=answered, reasoning=record.get("reason"), metadata=record)
+    """Saves one record. Meko Cloud shows it only some seconds later, so it is kept here until then."""
+    record = record | {"at": self.stamp()}
+    sent = self.meko.call("conversation_add_message", conversation_id=chat, agent_id=agent, datapack_id=self.datapack,
+                          input=said, output=answered, reasoning=record.get("reason"), metadata=json.dumps(record))
+    self.waiting[sent["message_id"]] = (record["at"], chat, record)
     stands = self.stands(record)
     if stands and self.index:
       self.index.put(chat, stands)
@@ -121,8 +158,12 @@ class Desk:
     return record if record["kind"] == KIND else record.get("decision")
 
   def history(self) -> list[tuple[str, str, dict[str, Any]]]:
-    """Reads every record from Meko, oldest first: when it was saved, its conversation, and the record."""
-    chats, found, step = [], [], 50
+    """Reads every record from Meko, oldest first: when it was saved, its conversation, and the record.
+
+    Records that this desk saved and Meko does not show yet are included.
+    """
+    waiting = dict(self.waiting)  # before reading, so that a record saved meanwhile is not taken for a missing one
+    chats, step = [], 50
     while True:
       page = self.meko.call("conversation_list", datapack_id=self.datapack, conversation_id=self.home, agent_id="recall",
                             limit=step, offset=len(chats))
@@ -130,18 +171,30 @@ class Desk:
       chats += rows
       if len(rows) < step:
         break
-    for chat in chats:
-      offset = 0
+
+    def read(chat: dict[str, Any]) -> list[dict[str, Any]]:
+      found, offset = [], 0
       while True:
         full = self.meko.call("conversation_get", conversation_id=chat["id"], agent_id=chat["agent_id"],
                               include_messages=True, limit=step, offset=offset, datapack_id=self.datapack)
         rows = full.get("messages") or []
-        found += [(x["created_at"], chat["id"], x["metadata"]) for x in rows
-                  if str((x.get("metadata") or {}).get("kind", "")).startswith("factback/")]
+        found += rows
         offset += len(rows)
         if len(rows) < step:
-          break
-    return sorted(found, key=lambda x: x[0])
+          return found
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+      pages = list(pool.map(read, chats))
+    found = []
+    for chat, rows in zip(chats, pages):
+      for x in rows:
+        waiting.pop(x["message_id"], None)
+        self.waiting.pop(x["message_id"], None)
+        m = x.get("metadata") or {}
+        m = json.loads(m) if isinstance(m, str) else m
+        if str(m.get("kind", "")).startswith("factback/"):
+          found.append((m.get("at") or x["created_at"].replace(" ", "T"), chat["id"], m))
+    return sorted([*found, *waiting.values()], key=lambda x: x[0])
 
   def turns(self, kind: str) -> list[tuple[str, dict[str, Any]]]:
     """Returns every record of one kind with its conversation, oldest first."""
