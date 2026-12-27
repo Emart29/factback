@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import pathlib
+import secrets
 import threading
 import urllib.parse
 import time
@@ -129,7 +130,7 @@ def main() -> None:
   if a.datapack:
     desk = Desk.open(Meko(), a.datapack)
   else:
-    desk = Desk.create(Meko(), f"factback-example-{time.strftime('%Y%m%d-%H%M%S')}")
+    desk = Desk.create(Meko(), f"factback-example-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}")
     demo.fill(desk, deciders, demo.NOTES if a.agents == "model" else ())
   if a.db:
     from factback.index import Index  # needs psycopg, which nothing else does
