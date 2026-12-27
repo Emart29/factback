@@ -210,3 +210,18 @@ def test_an_agent_that_agrees_with_a_person_still_cannot_overturn_it(desk):
   item = desk.recall(acme, "Acme credit limit is $900", "typing error", {"approver": limit_rule})["affected"][0]
   assert (item["state"], item["now"]) == ("needs a person", "refuse") and "Ada" in item["doubt"]
   assert audit.state(desk)["decisions"][0]["now"]["outcome"] == "approve"
+
+
+def test_a_decision_is_explained_from_its_records(desk):
+  demo.fill(desk)
+  limit = next(f for f in audit.state(desk)["facts"] if f["text"].startswith("Acme Steel: the credit limit"))
+  desk.recall(limit["id"], "Acme Steel: the credit limit is $900.", "The signed form says $900", demo.DECIDERS)
+  s = audit.state(desk)
+  for d in s["decisions"]:
+    text = " ".join(x for _, lines in audit.explain(s, d["id"]) for x in lines)
+    assert len(text.split()) < 260, d["id"]  # under two minutes read aloud
+  text = dict(audit.explain(s, "PO-201"))
+  assert "came from an earlier decision, VC-1" in " ".join(text["What the agent knew"])
+  assert "said it did not use" in text["What happened after"][0] and "changed from approve to refuse" in text["What happened after"][1]
+  assert text["Where it stands now"][0].startswith("Refuse.")
+  assert "<li><h2>The question</h2>" in audit.explain_page(s, "PO-201")

@@ -127,6 +127,7 @@ function show(id, jump) {
     el('h2', { textContent: d.title }),
     el('p', { className: 'who', textContent: `${d.id}, decided by the ${d.agent.replace('-', ' ')} for ${d.tell}` }),
     el('p', { className: 'answer' }, moved ? el('s', { textContent: cap(d.first.outcome) }) : null, moved ? ' ' : null, el('strong', { textContent: cap(d.now.outcome) + '.' }), ' ' + d.now.reason),
+    el('p', {}, el('a', { href: '/explain?case=' + encodeURIComponent(d.id), textContent: 'Explain this decision' })),
     d.status === 'needs a person' ? el('h3', { textContent: 'This one needs you' }) : null,
     d.status === 'needs a person' ? el('p', { textContent: `${d.events.at(-1).doubt} With the corrected fact the agent said: ${d.events.at(-1).now}. ${d.events.at(-1).reason}` }) : null,
     d.status === 'needs a person' ? decide(d) : null,

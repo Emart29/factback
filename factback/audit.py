@@ -62,6 +62,65 @@ def table(head: list[str], rows: list[list[str]]) -> str:
   return f"<div class=scroll><table>{cells('th', head)}{''.join(cells('td', r) for r in rows)}</table></div>"
 
 
+def explain(s: dict[str, Any], case: str) -> list[tuple[str, list[str]]]:
+  """Tells one decision as a short story for a reader who knows nothing about agents.
+
+  Every sentence is put together from the saved records. No model writes it, so it says nothing the records do not.
+  """
+  made = {d["id"]: d for d in s["decisions"]}
+  facts = {f["id"]: f for f in s["facts"]}
+  d = made[case]
+  first, now, name = d["first"], d["now"], d["agent"].replace("-", " ")
+  steps = [("The question", [f"{d['title']}. On {day(d['when'])}, the {name} agent had to decide this for {d['tell']}."])]
+
+  used = [x for x in first["receipts"] if x["used"]]
+  saw = [f"It was shown {len(first['receipts'])} shared facts and said it used {len(used)}."]
+  for x in used:
+    source = made.get(facts.get(x["id"], {}).get("source"))
+    origin = f" That came from an earlier decision, {source['id']} ({source['title']})." if source else ""
+    saw.append(f"\u201c{x['text']}\u201d The {x['author'].replace('-', ' ')} shared this.{origin}")
+  if first["unknown"]:
+    saw.append(f"It also named {len(first['unknown'])} source it was never shown, so read its reason with care.")
+  steps += [("What the agent knew", saw), ("What it decided", [f"{first['outcome'].capitalize()}. {first['reason']}"])]
+
+  since = []
+  for e in d["events"]:
+    if e["kind"] == RULING:
+      since.append(f"{e['person']} looked at it and decided: {e['now']}. {e['reason']}")
+      continue
+    why = next((r["why"] for r in s["recalls"] if r["id"] == e["recall"]), "")
+    which = "One of those facts" if e["said_used"] else "A fact that it was shown, but said it did not use,"
+    fixed = f"{which} was wrong: \u201c{e['saw']}\u201d Reason for the correction: {why.rstrip('.')}."
+    if e["state"] == "changes":
+      since.append(f"{fixed} The agent decided again with only that fact corrected, and the answer changed from {e['was']} to {e['now']}.")
+    elif e["state"] == "stands":
+      since.append(f"{fixed} The agent decided again with only that fact corrected, and the answer stayed the same.")
+    else:
+      since.append(f"{fixed} {e['doubt']}")
+  steps.append(("What happened after", since or ["None of the facts it saw has been corrected."]))
+
+  if d["status"] == "needs a person":
+    stands = [f"The answer is still {now['outcome']}, but a person has to look at it."]
+  else:
+    stands = [f"{now['outcome'].capitalize()}. {now['reason']}"]
+  if any(x["case"] == case for x in s["stale"]) and d["status"] != "needs a person":
+    stands.append("A fact it rests on has changed since, and it has not been checked again yet.")
+  steps.append(("Where it stands now", stands))
+  return steps
+
+
+def explain_page(s: dict[str, Any], case: str) -> str:
+  title = next(d["title"] for d in s["decisions"] if d["id"] == case)
+  body = "".join(f"<li><h2>{html.escape(head)}</h2>{''.join(f'<p>{html.escape(x)}</p>' for x in lines)}</li>" for head, lines in explain(s, case))
+  return f"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width">
+<title>{html.escape(case)} explained</title><style>
+body{{font:18px/1.55 system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 20px;color:#17211d;background:#fff}}
+h1{{font-size:28px;line-height:1.25;margin:0 0 4px}}h2{{font-size:19px;margin:0 0 4px}}ol{{padding-left:28px}}li{{margin:26px 0}}li::marker{{font-weight:700}}
+p{{margin:0 0 8px}}.how{{font-size:15px;color:#52605a}}a{{color:#0b5d47}}</style><h1>{html.escape(title)}</h1>
+<p class=how>{html.escape(case)}, explained from its saved records. No AI wrote this page.</p><ol>{body}</ol>
+<p class=how><a href="/">Back to all decisions</a></p></html>"""
+
+
 def report(s: dict[str, Any]) -> str:
   """Writes the audit report as one page that prints well."""
   made = s["decisions"]

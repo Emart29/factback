@@ -12,6 +12,7 @@ Entry for ContextCon, theme 7 "Show Your Work". In development.
 - The result is `changes`, `stands`, or `needs a person` when the unchanged replay does not repeat the first answer.
 - When a decision that changes had shared a fact of its own, that fact is recalled too, so a correction follows the chain.
 - A person settles an unclear case on the screen, with a reason and their name. Later corrections are checked against that decision too, but only a person can change it.
+- "Explain this decision" tells one decision as a short story for a reader who is not technical. It is put together from the saved records, and no model writes it.
 
 ## Postgres
 

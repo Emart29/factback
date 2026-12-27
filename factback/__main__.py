@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import threading
+import urllib.parse
 import time
 
 from factback import audit, demo, model
@@ -54,6 +55,11 @@ def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPR
         self.reply(200, "application/json", json.dumps(audit.state(desk)))
       elif self.path == "/audit":
         self.reply(200, "text/html", audit.report(audit.state(desk)))
+      elif self.path.startswith("/explain?case="):
+        now, case = audit.state(desk), urllib.parse.unquote(self.path.split("=", 1)[1])
+        if not any(d["id"] == case for d in now["decisions"]):
+          return self.reply(404, "text/plain", "not found")
+        self.reply(200, "text/html", audit.explain_page(now, case))
       else:
         self.reply(404, "text/plain", "not found")
 
