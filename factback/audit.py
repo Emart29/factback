@@ -3,8 +3,9 @@ import datetime
 import html
 from typing import Any
 
-from factback.desk import FACT, KIND, NOTICE, RECALL, RULING, Desk
+from factback.desk import FACT, KIND, NOTICE, RECALL, RULING, TOLD, Desk
 from factback.meko import MekoError
+from factback.notify import pending
 
 
 def state(desk: Desk) -> dict[str, Any]:
@@ -16,7 +17,7 @@ def state(desk: Desk) -> dict[str, Any]:
     elif m["kind"] == KIND:
       decisions[m["case"]["id"]] = {
           "id": m["case"]["id"], "title": m["case"].get("title") or m["case"]["id"], "agent": m["agent"], "tell": m["tell"],
-          "when": when, "first": m, "now": m, "status": "as made", "events": [],
+          "when": when, "first": m, "now": m, "status": "as made", "events": [], "told": [],
       }
     elif m["kind"] in (NOTICE, RULING):
       d = decisions[m["case"]]
@@ -30,6 +31,8 @@ def state(desk: Desk) -> dict[str, Any]:
         d["status"] = "changed"
       else:
         d["status"] = "checked"
+    elif m["kind"] == TOLD:
+      decisions[m["case"]]["told"].append(m | {"when": when})
     elif m["kind"] == RECALL:
       recalls.append(m | {"when": when})
       if m["memory"] in facts and m["was"] != m["now"]:
@@ -48,7 +51,8 @@ def state(desk: Desk) -> dict[str, Any]:
       {"case": d["id"], "memory": x["id"], "saw": x["text"], "now": facts[x["id"]]["text"]}
       for d in decisions.values() for x in d["now"]["receipts"] if x["id"] in hashes and x["hash"] != hashes[x["id"]]
   ]
-  return {"facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
+  s = {"facts": list(facts.values()), "decisions": list(decisions.values()), "recalls": recalls, "stale": stale}
+  return s | {"notices": pending(s)}
 
 
 def day(when: str) -> str:
@@ -105,6 +109,8 @@ def explain(s: dict[str, Any], case: str) -> list[tuple[str, list[str]]]:
     stands = [f"{now['outcome'].capitalize()}. {now['reason']}"]
   if any(x["case"] == case for x in s["stale"]) and d["status"] != "needs a person":
     stands.append("A fact it rests on has changed since, and it has not been checked again yet.")
+  if d["told"]:
+    stands.append(f"{d['told'][-1]['person']} was told on {day(d['told'][-1]['when'])}.")
   steps.append(("Where it stands now", stands))
   return steps
 
@@ -141,6 +147,7 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
 {len(s["recalls"])} corrections. {count("changed")} decisions changed, {count("needs a person")} wait for a person.</p>
 <h2>Checks</h2>{table(["Check", "Result"], [
     ["Decisions that stand on a fact that has since changed", ", ".join(sorted({x["case"] for x in s["stale"]})) or "none"],
+    ["People who have not been told of a change yet", ", ".join(n["person"] for n in s["notices"]) or "none"],
     ["Decisions that named a source they were never shown", ", ".join(d["id"] for d in invented) or "none"],
     ["Decisions that changed with a fact the agent did not say it used", ", ".join(d["id"] for d in hidden) or "none"],
     ["Decisions made without any fact", ", ".join(d["id"] for d in made if not d["first"]["receipts"]) or "none"],
@@ -150,9 +157,11 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
 <h2>Corrections</h2>{table(["When", "Was", "Now", "Why", "Decisions that saw it", "Changed"], [
     [day(m["when"]), m["was"], m["now"], m["why"], len(m["affected"]), ", ".join(x["case"] for x in m["affected"] if x["state"] == "changes") or "none"]
     for m in s["recalls"]])}
-<h2>Notices</h2>{table(["Person", "Case", "Was", "Now", "Reason"], [
+<h2>Changes found</h2>{table(["Made for", "Case", "Was", "Now", "Reason"], [
     [e["tell"], d["id"], e["was"], e["now"] if e["state"] == "changes" else "please review", e["reason"]]
     for d in made for e in d["events"] if e.get("state", "stands") != "stands"])}
+<h2>Who was told</h2>{table(["When", "Person", "Case", "What", "How"], [
+    [day(t["when"]), t["person"], d["id"], t["line"], t["how"]] for d in made for t in d["told"]])}
 <h2>Decided by a person</h2>{table(["When", "Case", "Person", "Was", "Now", "Reason"], [
     [day(e["when"]), d["id"], e["person"], e["was"], e["now"], e["reason"]] for d in made for e in d["events"] if e["kind"] == RULING])}
 <h2>Receipts</h2><p>What each decision was shown when it was made. The last two columns are the start of the memory's id in Meko and of

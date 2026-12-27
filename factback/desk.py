@@ -16,6 +16,7 @@ FACT = "factback/fact"
 NOTICE = "factback/notice"
 RECALL = "factback/recall"
 RULING = "factback/ruling"
+TOLD = "factback/told"
 MAX_DEPTH = 10  # how far a correction may travel through facts that decisions shared
 
 
@@ -172,6 +173,12 @@ class Desk:
     if record.get("shared_as") and shares != self.current(record["shared_as"]).text:
       ruling["spread"] = [self.recall(record["shared_as"], shares, f"{person} decided {case}", deciders)]
     return ruling
+
+  def told(self, case: str, person: str, line: str, state: list[str], how: str) -> None:
+    """Records that a person was told how a case stands."""
+    chat, record = next((chat, m) for chat, m in self.standing() if m["case"]["id"] == case)
+    self.save(chat, record["agent"], f"Tell {person} about {case} ({how})", line,
+              {"kind": TOLD, "case": case, "person": person, "line": line, "state": state, "how": how})
 
   def recall(self, memory: str, text: str, why: str, deciders: dict[str, Decider], parent: str = "", depth: int = 0) -> dict[str, Any]:
     """Corrects a fact, then replays every decision that stands on any other version of it.

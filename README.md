@@ -14,6 +14,18 @@ Entry for ContextCon, theme 7 "Show Your Work". In development.
 - A person settles an unclear case on the screen, with a reason and their name. Later corrections are checked against that decision too, but only a person can change it.
 - "Explain this decision" tells one decision as a short story for a reader who is not technical. It is put together from the saved records, and no model writes it.
 
+## Telling people
+
+After a correction, the screen lists who has to be told and the exact message. A person is told when what stands now differs from what they were last told, so nobody hears twice about one change. Nothing is sent until someone presses the button.
+
+Give Factback an address for each person to send the messages, for example a Slack incoming webhook. It posts JSON with a `text` field.
+
+    python -m factback --people people.json
+
+    {"Ngozi (stores)": "https://hooks.slack.com/services/..."}
+
+The addresses are secrets: keep the file out of git. For a person without an address, tell them yourself and press "I told them". Meko records who was told what, when and how.
+
 ## Postgres
 
 Meko holds every record. Factback can also keep a copy of the decisions and receipts in Postgres, so that a recall finds the affected decisions with one query and does not read every conversation:

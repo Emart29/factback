@@ -43,11 +43,13 @@ form input,form textarea,form select{display:block;width:100%;margin-top:4px;pad
 .log{max-width:70ch;margin:0;padding-left:20px}.log li{margin-bottom:6px}
 details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
 #result{margin:24px 28px 0;max-width:1184px;background:var(--paper);border-left:6px solid var(--red);padding:18px 24px}
-#result[hidden]{display:none}#result h2{margin:0 0 6px;font-size:20px}#result ul{margin:8px 0;padding-left:20px}
-@media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px}header{padding:16px}article{padding:20px 18px}#result{margin:16px 16px 0}nav{max-height:44vh;overflow:auto;border:1px solid var(--line)}}
+#result[hidden]{display:none}#result h2,#tell h2{margin:0 0 6px;font-size:20px}#result ul{margin:8px 0;padding-left:20px}
+#tell{margin:24px 28px 0;max-width:1184px;background:var(--paper);padding:18px 24px}#tell[hidden]{display:none}#tell ul{list-style:none;margin:12px 0;padding:0}#tell li{border-top:1px solid var(--line);padding:12px 0;display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between}#tell li p{margin:4px 0 0;white-space:pre-line;overflow-wrap:anywhere;flex:1 1 380px}#tell li strong{flex-basis:100%}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px}header{padding:16px}article{padding:20px 18px}#result,#tell{margin:16px 16px 0}nav{max-height:44vh;overflow:auto;border:1px solid var(--line)}}
 </style>
 <header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><a href="/audit" target="_blank">Audit report</a></header>
 <section id="result" role="status" hidden></section>
+<section id="tell" aria-label="People to tell" hidden></section>
 <main><nav aria-label="Decisions"></nav><article tabindex="-1"><p>Reading the records from Meko…</p></article></main>
 <script>
 const $ = (q, at = document) => at.querySelector(q)
@@ -113,11 +115,26 @@ function outcome(report) {
   const moved = ids.filter(i => all.some(x => x.case === i && x.state !== 'stands')).map(by)
   $('#result').hidden = false
   $('#result').replaceChildren(
-    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw this fact need action` : `All ${ids.length} decisions that saw this fact still stand` }),
-    el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `Tell ${d.tell} about ${d.id}`, onclick: () => show(d.id, true) }),
+    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw this fact changed or need a review` : `All ${ids.length} decisions that saw this fact still stand` }),
+    el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `${d.id}, ${d.title}`, onclick: () => show(d.id, true) }),
       d.status === 'needs a person' ? ': please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
-    el('p', { textContent: 'The notices are saved with each decision. Factback does not send them yet.' }))
+)
   $('#result').scrollIntoView({ block: 'start' })
+}
+function tell(failed = []) {
+  const all = data.notices, ready = all.filter(n => n.has_address)
+  $('#tell').hidden = !all.length
+  if (!all.length) return
+  const said = el('p', { role: 'alert' })
+  const act = async (b, work) => { b.disabled = true; said.textContent = ''; try { await work() } catch (x) { said.textContent = x.message; b.disabled = false } }
+  const go = ready.length ? el('button', { className: 'go', textContent: `Send ${ready.length === 1 ? 'to ' + ready[0].person : ready.length + ' messages'}`, onclick: () => act(go, async () => {
+    const sent = await ask('/api/send', {}); await load(); tell(sent.filter(x => x.error)) }) }) : null
+  $('#tell').replaceChildren(...[
+    el('h2', { textContent: all.length === 1 ? 'One person has to be told' : `${all.length} people have to be told` }),
+    el('ul', {}, ...all.map(n => { const bad = failed.find(x => x.person === n.person)
+      const b = n.has_address ? null : el('button', { type: 'button', className: 'link', textContent: 'I told them', onclick: () => act(b, async () => { await ask('/api/told', { person: n.person, text: n.text }); await load() }) })
+      return el('li', {}, el('strong', { textContent: n.person + (bad ? `: not sent, ${bad.error}` : n.has_address ? '' : ': no address, so tell them yourself') }), el('p', { textContent: n.text.split('\n').slice(1).map(x => x.slice(2)).join('\n') }), b) })),
+    go, said].filter(Boolean))
 }
 function show(id, jump) {
   if (id !== open) form = null
@@ -144,7 +161,7 @@ function show(id, jump) {
   ].filter(Boolean))
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }
-async function load() { data = await ask('/api/state'); show(open || data.decisions.at(-1).id) }
+async function load() { data = await ask('/api/state'); tell(); show(open || data.decisions.at(-1).id) }
 load().catch(e => $('article').replaceChildren(el('p', { textContent: e.message })))
 </script>
 </html>

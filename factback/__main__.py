@@ -8,14 +8,15 @@ import threading
 import urllib.parse
 import time
 
-from factback import audit, demo, model
+from factback import audit, demo, model, notify
 from factback.desk import Desk
 from factback.meko import Meko, MekoError
 
 PAGE = pathlib.Path(__file__).with_name("page.html")
 
 
-def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPRequestHandler]:
+def handler(desk: Desk, port: int, deciders: dict, people: dict[str, str] | None = None) -> type[http.server.BaseHTTPRequestHandler]:
+  people = people or {}
   hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
   lock = threading.Lock()  # one Meko session, one call at a time
 
@@ -48,11 +49,17 @@ def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPR
     def do_POST(self) -> None:
       self.handle_safely(self.post)
 
+    def state(self) -> dict:
+      s = audit.state(desk)
+      for n in s["notices"]:
+        n["has_address"] = n["person"] in people
+      return s
+
     def get(self) -> None:
       if self.path == "/":
         self.reply(200, "text/html", PAGE.read_text())
       elif self.path == "/api/state":
-        self.reply(200, "application/json", json.dumps(audit.state(desk)))
+        self.reply(200, "application/json", json.dumps(self.state()))
       elif self.path == "/audit":
         self.reply(200, "text/html", audit.report(audit.state(desk)))
       elif self.path.startswith("/explain?case="):
@@ -64,12 +71,21 @@ def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPR
         self.reply(404, "text/plain", "not found")
 
     def post(self) -> None:
-      if self.path not in ("/api/recall", "/api/rule") or self.headers.get("Content-Type") != "application/json":
+      if self.path not in ("/api/recall", "/api/rule", "/api/send", "/api/told") or self.headers.get("Content-Type") != "application/json":
         return self.reply(404, "text/plain", "not found")
       size = int(self.headers["Content-Length"])
       if size > 20_000:
         raise ValueError
       ask = json.loads(self.rfile.read(size))
+      if self.path == "/api/send":
+        return self.reply(200, "application/json", json.dumps(notify.send(desk, audit.state(desk)["notices"], people)))
+      if self.path == "/api/told":
+        # the text the visitor saw must still be the news, or they told the person something else
+        notice = next((n for n in audit.state(desk)["notices"] if n["person"] == ask["person"] and n["text"] == ask["text"]), None)
+        if not notice:
+          raise ValueError
+        notify.record(desk, notice, "in person")
+        return self.reply(200, "application/json", "{}")
       if self.path == "/api/rule":
         case, outcome, why, person = (str(ask[k]).strip() for k in ("case", "outcome", "why", "person"))
         if not (case and outcome and why and person):
@@ -92,8 +108,10 @@ def main() -> None:
   p.add_argument("--datapack", help="open this datapack; without it, a new one is filled with the example")
   p.add_argument("--port", type=int, default=8900)
   p.add_argument("--db", default=os.environ.get("FACTBACK_DB"), help="keep a copy of the decisions in this Postgres")
+  p.add_argument("--people", help="a JSON file with the web address that takes messages for each person")
   p.add_argument("--agents", choices=["rules", "model"], default="rules", help="model needs OPENAI_API_KEY")
   a = p.parse_args()
+  people = notify.read_people(a.people) if a.people else {}
   deciders = model.DECIDERS if a.agents == "model" else demo.DECIDERS
   if a.datapack:
     desk = Desk.open(Meko(), a.datapack)
@@ -103,7 +121,7 @@ def main() -> None:
   if a.db:
     from factback.index import Index  # needs psycopg, which nothing else does
     desk.attach(Index(a.db, desk.datapack))
-  server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port, deciders))
+  server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port, deciders, people))
   print(f"Factback is at http://127.0.0.1:{a.port} (datapack {desk.datapack})", flush=True)
   server.serve_forever()
 
