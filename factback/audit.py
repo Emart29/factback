@@ -3,7 +3,7 @@ import datetime
 import html
 from typing import Any
 
-from factback.desk import FACT, KIND, NOTICE, RECALL, Desk
+from factback.desk import FACT, KIND, NOTICE, RECALL, RULING, Desk
 from factback.meko import MekoError
 
 
@@ -18,11 +18,13 @@ def state(desk: Desk) -> dict[str, Any]:
           "id": m["case"]["id"], "title": m["case"].get("title") or m["case"]["id"], "agent": m["agent"], "tell": m["tell"],
           "when": when, "first": m, "now": m, "status": "as made", "events": [],
       }
-    elif m["kind"] == NOTICE:
+    elif m["kind"] in (NOTICE, RULING):
       d = decisions[m["case"]]
       d["events"].append({k: v for k, v in m.items() if k != "decision"} | {"when": when})
       d["now"] = m.get("decision", d["now"])
-      if m["state"] == "needs a person":
+      if m["kind"] == RULING:
+        d["status"] = "decided by a person"
+      elif m["state"] == "needs a person":
         d["status"] = "needs a person"
       elif d["now"]["outcome"] != d["first"]["outcome"]:
         d["status"] = "changed"
@@ -63,7 +65,7 @@ def table(head: list[str], rows: list[list[str]]) -> str:
 def report(s: dict[str, Any]) -> str:
   """Writes the audit report as one page that prints well."""
   made = s["decisions"]
-  hidden = [d for d in made if any(e["state"] == "changes" and not e["said_used"] for e in d["events"])]
+  hidden = [d for d in made if any(e.get("state") == "changes" and not e["said_used"] for e in d["events"])]
   invented = [d for d in made if d["first"]["unknown"]]
   count = lambda status: sum(d["status"] == status for d in made)
   receipts = [
@@ -91,6 +93,8 @@ td:first-child{{white-space:nowrap}}</style><h1>Audit report</h1>
     for m in s["recalls"]])}
 <h2>Notices</h2>{table(["Person", "Case", "Was", "Now", "Reason"], [
     [e["tell"], d["id"], e["was"], e["now"] if e["state"] == "changes" else "please review", e["reason"]]
-    for d in made for e in d["events"] if e["state"] != "stands"])}
+    for d in made for e in d["events"] if e.get("state", "stands") != "stands"])}
+<h2>Decided by a person</h2>{table(["When", "Case", "Person", "Was", "Now", "Reason"], [
+    [day(e["when"]), d["id"], e["person"], e["was"], e["now"], e["reason"]] for d in made for e in d["events"] if e["kind"] == RULING])}
 <h2>Receipts</h2><p>What each decision was shown when it was made. The last two columns are the start of the memory's id in Meko and of
 the fingerprint of its text.</p>{table(["Case", "Fact", "Shared by", "Agent said it used it", "Memory", "Version"], receipts)}</html>"""

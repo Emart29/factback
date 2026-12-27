@@ -37,7 +37,7 @@ article h3{margin-top:28px}
 .link{border:0;background:none;padding:4px 0;color:var(--act);text-decoration:underline;text-underline-offset:3px}
 form{flex:1 0 100%;background:#f2f6f3;padding:16px;margin-top:8px}
 form label{display:block;font-weight:600;font-size:14px;margin-bottom:12px}
-form input,form textarea{display:block;width:100%;margin-top:4px;padding:8px 10px;border:1px solid #8b9b92;border-radius:4px;background:#fff;font-weight:400;font-size:16px}
+form input,form textarea,form select{display:block;width:100%;margin-top:4px;padding:8px 10px;border:1px solid #8b9b92;border-radius:4px;background:#fff;font-weight:400;font-size:16px}
 .go{background:var(--act);color:#fff;border:0;border-radius:4px;padding:9px 16px;font-weight:600}
 .go:disabled{opacity:.6;cursor:wait}
 .log{max-width:70ch;margin:0;padding-left:20px}.log li{margin-bottom:6px}
@@ -52,7 +52,7 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
 <script>
 const $ = (q, at = document) => at.querySelector(q)
 const el = (tag, set = {}, ...kids) => { const n = Object.assign(document.createElement(tag), set); n.append(...kids.filter(k => k != null)); return n }
-const TAG = { changed: ['Changed', 'changed'], 'needs a person': ['Needs a person', 'person'], checked: ['Checked, stands', 'checked'] }
+const TAG = { changed: ['Changed', 'changed'], 'needs a person': ['Needs a person', 'person'], checked: ['Checked, stands', 'checked'], 'decided by a person': ['Decided by a person', 'checked'] }
 let data, open, form
 const by = id => data.decisions.find(d => d.id === id)
 const fact = id => data.facts.find(f => f.id === id)
@@ -94,6 +94,19 @@ function correct(f) {
     catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'Correct it and recheck' }
   } }, el('label', {}, 'What it should say', text), el('label', {}, 'How you know', why), go, said)
 }
+function decide(d) {
+  const last = d.events.at(-1), seen = data.decisions.filter(x => x.agent === d.agent).flatMap(x => [x.first.outcome, x.now.outcome])
+  const field = (label, n) => el('label', {}, label, n)
+  const pick = el('select', { required: true }, ...[...new Set([d.now.outcome, last.now, ...seen])].map(o => el('option', { value: o, textContent: cap(o) + (o === d.now.outcome ? ' (as it stands)' : o === last.now ? ' (the answer with the corrected fact)' : '') })))
+  const shares = d.first.shared_as ? el('input', { required: true, value: fact(d.first.shared_as).text }) : null
+  const why = el('input', { required: true, maxLength: 300 }), person = el('input', { required: true, maxLength: 80, autocomplete: 'name' })
+  const go = el('button', { className: 'go', textContent: 'Save this decision' }), said = el('p', { role: 'alert' })
+  return el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; said.textContent = ''
+    try { await ask('/api/rule', { case: d.id, outcome: pick.value, why: why.value, person: person.value, shares: shares?.value }); await load() }
+    catch (x) { said.textContent = x.message; go.disabled = false }
+  } }, field('Decision', pick), shares && field('What the other agents are told', shares), field('Reason', why), field('Your name', person), go, said)
+}
 function outcome(report) {
   const all = [], walk = r => { all.push(...r.affected); r.spread.forEach(walk) }; walk(report)
   const ids = [...new Set(all.map(x => x.case))]
@@ -102,7 +115,7 @@ function outcome(report) {
   $('#result').replaceChildren(
     el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw this fact need action` : `All ${ids.length} decisions that saw this fact still stand` }),
     el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `Tell ${d.tell} about ${d.id}`, onclick: () => show(d.id, true) }),
-      d.status === 'needs a person' ? ': the replay was not reliable, so please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
+      d.status === 'needs a person' ? ': please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
     el('p', { textContent: 'The notices are saved with each decision. Factback does not send them yet.' }))
   $('#result').scrollIntoView({ block: 'start' })
 }
@@ -114,15 +127,19 @@ function show(id, jump) {
     el('h2', { textContent: d.title }),
     el('p', { className: 'who', textContent: `${d.id}, decided by the ${d.agent.replace('-', ' ')} for ${d.tell}` }),
     el('p', { className: 'answer' }, moved ? el('s', { textContent: cap(d.first.outcome) }) : null, moved ? ' ' : null, el('strong', { textContent: cap(d.now.outcome) + '.' }), ' ' + d.now.reason),
+    d.status === 'needs a person' ? el('h3', { textContent: 'This one needs you' }) : null,
+    d.status === 'needs a person' ? el('p', { textContent: `${d.events.at(-1).doubt} With the corrected fact the agent said: ${d.events.at(-1).now}. ${d.events.at(-1).reason}` }) : null,
+    d.status === 'needs a person' ? decide(d) : null,
     el('h3', { textContent: 'Facts it relied on' }),
     used.length ? el('ul', { className: 'facts' }, ...used.map(row)) : el('p', { textContent: 'The agent named none.' }),
     d.first.unknown.length ? el('p', { textContent: `It also named ${d.first.unknown.length} source it was never shown.` }) : null,
     rest.length ? el('details', { open: rest.some(x => x.id === form) }, el('summary', { textContent: `${rest.length} more it was shown but did not use` }), el('ul', { className: 'facts' }, ...rest.map(row))) : null,
     d.events.length ? el('h3', { textContent: 'What happened since' }) : null,
     d.events.length ? el('ol', { className: 'log' }, ...d.events.map(e => el('li', { textContent:
+      e.kind === 'factback/ruling' ? `${e.person} decided: ${e.now}. ${e.reason}` :
       e.state === 'changes' ? `A fact was corrected. It used to say “${e.saw}” The answer went from ${e.was} to ${e.now}.` :
       e.state === 'stands' ? `A fact was corrected. It used to say “${e.saw}” The answer did not change.` :
-      `A fact was corrected. It used to say “${e.saw}” The replay did not repeat the first answer, so a person must decide.` }))) : null,
+      `A fact was corrected. It used to say “${e.saw}” ${e.doubt}` }))) : null,
   ].filter(Boolean))
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }

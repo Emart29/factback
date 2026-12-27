@@ -10,8 +10,16 @@ Entry for ContextCon, theme 7 "Show Your Work". In development.
 - Each decision keeps a receipt for every fact it was shown: the memory's id, the hash of its text, and whether the agent said it used it.
 - A recall corrects the memory, then replays each decision that saw the wrong version, twice: once unchanged as a control, once with the fact corrected.
 - The result is `changes`, `stands`, or `needs a person` when the unchanged replay does not repeat the first answer.
-
 - When a decision that changes had shared a fact of its own, that fact is recalled too, so a correction follows the chain.
+- A person settles an unclear case on the screen, with a reason and their name. Later corrections are checked against that decision too, but only a person can change it.
+
+## Postgres
+
+Meko holds every record. Factback can also keep a copy of the decisions and receipts in Postgres, so that a recall finds the affected decisions with one query and does not read every conversation:
+
+    uv run --no-project --with 'psycopg[binary]' python -m factback --db postgresql://...
+
+`FACTBACK_DB` does the same. The copy is rebuilt from Meko at each start, so it can be dropped at any time. It has been tested on PostgreSQL 16, not yet on the YugabyteDB database of a Meko Cloud datapack.
 
 ## Try it
 
@@ -32,4 +40,6 @@ Three runs with `gpt-6-luna` made all 36 decisions as expected. After the correc
 They run against a real Meko, on this computer or in Meko Cloud:
 
     export MEKO_TOKEN=$(meko token)
-    uv run --no-project --with pytest python -m pytest -q tests
+    uv run --no-project --with pytest --with 'psycopg[binary]' python -m pytest -q tests
+
+With `FACTBACK_DB` set, every test of the core runs twice, with and without Postgres.

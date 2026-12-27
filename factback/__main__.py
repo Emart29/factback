@@ -2,6 +2,7 @@
 import argparse
 import http.server
 import json
+import os
 import pathlib
 import threading
 import time
@@ -57,12 +58,18 @@ def handler(desk: Desk, port: int, deciders: dict) -> type[http.server.BaseHTTPR
         self.reply(404, "text/plain", "not found")
 
     def post(self) -> None:
-      if self.path != "/api/recall" or self.headers.get("Content-Type") != "application/json":
+      if self.path not in ("/api/recall", "/api/rule") or self.headers.get("Content-Type") != "application/json":
         return self.reply(404, "text/plain", "not found")
       size = int(self.headers["Content-Length"])
       if size > 20_000:
         raise ValueError
       ask = json.loads(self.rfile.read(size))
+      if self.path == "/api/rule":
+        case, outcome, why, person = (str(ask[k]).strip() for k in ("case", "outcome", "why", "person"))
+        if not (case and outcome and why and person):
+          raise ValueError
+        ruling = desk.rule(case, outcome, why, person, deciders, str(ask.get("shares") or "").strip())
+        return self.reply(200, "application/json", json.dumps(ruling))
       memory, text, why = (str(ask[k]).strip() for k in ("memory", "text", "why"))
       if not (memory and text and why):
         raise ValueError
@@ -78,6 +85,7 @@ def main() -> None:
   p = argparse.ArgumentParser(prog="factback")
   p.add_argument("--datapack", help="open this datapack; without it, a new one is filled with the example")
   p.add_argument("--port", type=int, default=8900)
+  p.add_argument("--db", default=os.environ.get("FACTBACK_DB"), help="keep a copy of the decisions in this Postgres")
   p.add_argument("--agents", choices=["rules", "model"], default="rules", help="model needs OPENAI_API_KEY")
   a = p.parse_args()
   deciders = model.DECIDERS if a.agents == "model" else demo.DECIDERS
@@ -86,6 +94,9 @@ def main() -> None:
   else:
     desk = Desk.create(Meko(), f"factback-example-{time.strftime('%Y%m%d-%H%M%S')}")
     demo.fill(desk, deciders, demo.NOTES if a.agents == "model" else ())
+  if a.db:
+    from factback.index import Index  # needs psycopg, which nothing else does
+    desk.attach(Index(a.db, desk.datapack))
   server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(desk, a.port, deciders))
   print(f"Factback is at http://127.0.0.1:{a.port} (datapack {desk.datapack})", flush=True)
   server.serve_forever()

@@ -27,9 +27,15 @@ def silent_rule(case, facts):
   return Verdict(v.outcome, v.reason, [])  # does not admit what it used
 
 
-@pytest.fixture
-def desk():
+@pytest.fixture(params=["meko", "postgres"])
+def desk(request):
+  """Each test runs twice: on Meko alone, and with the copy in Postgres. Both must find the same decisions."""
+  if request.param == "postgres" and "FACTBACK_DB" not in os.environ:
+    pytest.skip("needs FACTBACK_DB")
   d = Desk.create(Meko(), f"test-{uuid.uuid4().hex[:8]}")
+  if request.param == "postgres":
+    from factback.index import Index
+    d.attach(Index(os.environ["FACTBACK_DB"], d.datapack))
   yield d
   d.meko.call("datapack_delete", datapack_id=d.datapack, conversation_id=d.home)
 
@@ -158,3 +164,49 @@ def test_the_facts_an_answer_relies_on_follow_the_replay(desk):
   used = lambda m: {x["text"] for x in m["receipts"] if x["used"]}
   assert used(order["first"]) == {"Acme Steel is cleared for orders up to $9,000.", "Orders above $5,000 need a manager."}
   assert used(order["now"]) == {"Acme Steel is cleared for orders up to $900."}
+
+
+def test_a_person_settles_an_unclear_case_and_is_not_overturned(desk):
+  acme = desk.learn("vendor-desk", "Acme credit limit is $9000")
+  buy(desk, 1, "Acme", 8000)
+  flip = lambda case, facts: Verdict("refuse", "changed its mind", [])
+  desk.recall(acme, "Acme credit limit is $900", "typing error", {"approver": flip})
+  assert audit.state(desk)["decisions"][0]["status"] == "needs a person" and len(audit.state(desk)["stale"]) == 1
+  desk.rule("PO-1", "approve", "The owner agreed to it in writing.", "Ada", {})
+  s = audit.state(desk)
+  d = s["decisions"][0]
+  assert (d["status"], d["now"]["outcome"], s["stale"]) == ("decided by a person", "approve", [])
+  assert "Ada" in audit.report(s)
+  # the rule would refuse, so the next correction asks a person again and changes nothing
+  item = desk.recall(acme, "Acme credit limit is $800", "again", {"approver": limit_rule})["affected"][0]
+  assert item["state"] == "needs a person" and audit.state(desk)["decisions"][0]["now"]["outcome"] == "approve"
+  with pytest.raises(KeyError):
+    desk.rule("PO-9", "approve", "x", "Ada", {})
+
+
+def test_what_a_person_tells_other_agents_is_followed_too(desk):
+  demo.fill(desk)
+  desk.rule("VC-1", "cleared up to $1,000", "The bank confirmed it.", "Ada", demo.DECIDERS, "Acme Steel is cleared for orders up to $1,000.")
+  now = {d["id"]: d["now"]["outcome"] for d in audit.state(desk)["decisions"]}
+  assert (now["VC-1"], now["PO-201"], now["PO-202"]) == ("cleared up to $1,000", "refuse", "approve")
+
+
+def test_the_copy_is_rebuilt_from_meko(desk):
+  if not desk.index:
+    pytest.skip("Postgres only")
+  acme = desk.learn("vendor-desk", "Acme credit limit is $9000")
+  buy(desk, 1, "Acme", 8000)
+  desk.index.db.execute("DELETE FROM factback_receipts WHERE datapack = %s", (desk.datapack,))
+  assert desk.index.on_other_version(acme, "x") == []
+  again = Desk.open(desk.meko, desk.datapack)
+  again.attach(desk.index)
+  assert [m["case"]["id"] for _, m in desk.index.on_other_version(acme, "x")] == ["PO-1"]
+
+
+def test_an_agent_that_agrees_with_a_person_still_cannot_overturn_it(desk):
+  acme = desk.learn("vendor-desk", "Acme credit limit is $9000")
+  buy(desk, 1, "Acme", 8000)
+  desk.rule("PO-1", "approve", "Checked by hand.", "Ada", {})
+  item = desk.recall(acme, "Acme credit limit is $900", "typing error", {"approver": limit_rule})["affected"][0]
+  assert (item["state"], item["now"]) == ("needs a person", "refuse") and "Ada" in item["doubt"]
+  assert audit.state(desk)["decisions"][0]["now"]["outcome"] == "approve"
