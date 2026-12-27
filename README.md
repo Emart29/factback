@@ -2,7 +2,7 @@
 
 When a fact that several agents share proves wrong, Factback finds every decision that saw it, replays each one with only that fact corrected, and tells the people whose answer changes.
 
-Entry for ContextCon, theme 7 "Show Your Work". In development.
+Entry for ContextCon, theme 7 "Show Your Work".
 
 ## How it works
 
@@ -77,3 +77,7 @@ They run against a real Meko, on this computer or in Meko Cloud:
     uv run --no-project --with pytest --with 'psycopg[binary]' python -m pytest -q tests
 
 With `FACTBACK_DB` set, every test of the core runs twice, with and without Postgres.
+
+## Licence
+
+Apache 2.0. See `LICENSE`.
