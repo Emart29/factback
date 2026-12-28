@@ -2,7 +2,7 @@
 
 When a fact that several agents share proves wrong, Factback finds every decision that saw it, replays each one with only that fact corrected, and tells the people whose answer changes.
 
-Entry for ContextCon, theme 7 "Show Your Work". [Watch the demo](https://youtu.be/eK_o0PrzcgQ) (3:43).
+Entry for ContextCon, theme 7 "Show Your Work". [Watch the demo](https://youtu.be/eK_o0PrzcgQ) (3:43). [How it is built and what we measured](docs/architecture.md).
 
 ## How it works
 
@@ -21,6 +21,16 @@ Facts often come from a file, and a new version of it can make several of them w
 Open the file on the screen and give it the new version. Factback lists the facts whose line is gone, how many decisions saw each one, and the closest new line as a suggested correction. Nothing changes until you press the button. A fact that the new version does not mention at all stays on a list to check, on the screen and in the audit report.
 
 This works on text files, one fact to a line.
+
+## The handbook that agents search
+
+A longer file, such as the purchase handbook in the example, also goes into Meko's knowledge base. Agents find its sections with the same search as the shared facts, and a section that a decision was shown gets a receipt too. File a new version and Factback replays the decisions that saw a section it changed. Text that is only in an older version is never used.
+
+## When an agent was missing something
+
+A decision can also be wrong because nobody told the agent. Press "It was missing something" on the decision and type the facts. Factback shares them, replays the decision with only those added, and follows the chain. On Meko Cloud it then asks Meko's self-learning to repeat the search that found too little, and shows how well it is answered now.
+
+"New order" asks the agents to decide a case of your own. A vendor that nobody has checked is checked first.
 
 ## Telling people
 
@@ -54,7 +64,7 @@ To run them with an OpenAI model instead, which takes about 25 seconds to fill t
     export OPENAI_API_KEY=...
     python -m factback --agents model
 
-Three runs with `gpt-6-luna` made all 36 decisions as expected. After the correction, 35 of 36 were as expected and one went to a person, because its unchanged replay did not repeat the first answer. The three runs cost 2 cents together. Factback stops calling the model at $1; set `FACTBACK_BUDGET` to change that.
+Three runs with `gpt-6-luna` made all 36 decisions as expected. After the correction of the credit limits, 34 of 36 were as expected and two went to a person, because their unchanged replay did not repeat the first answer. The three runs, with a new handbook and a new order each, cost 2 cents together. The tokens of each decision are kept with it, and Meko Cloud counts them too. Factback stops calling the model at $1; set `FACTBACK_BUDGET` to change that.
 
 ### On Meko Cloud
 
@@ -63,11 +73,15 @@ Make a key under Settings, API Keys, then:
     export MEKO_URL=https://mcp.mekodata.ai/mcp
     export MEKO_TOKEN=mko_tkn_...
 
-The whole example was run there on 27 December 2026: all 12 decisions came out as they do on a local Meko, and one new version of a file changed the same 4. Filling the example takes about 40 seconds and uses 21 memory searches of the free plan. Three things differ from a local Meko, and Factback handles each:
+The example was run there on 27 December 2026: all 12 decisions came out as they do on a local Meko, and one new version of a file changed the same 4. Filling the example takes about 40 seconds and 21 searches. The handbook, the missing facts and the self-learning check were tried there on 28 December in a smaller datapack: after two facts were added, Meko rated the repeated search "high", up from "mid". The free plan allows 10 datapacks in all, deleted ones included. Three things differ from a local Meko, and Factback handles each:
 
 - A saved turn can be read only about 6 seconds later. Until then Factback counts it from its own memory, so a recall cannot miss a decision that was just made.
 - Meko Cloud writes memories of its own from the conversations. Nobody shared those, and one can repeat a fact after it was corrected, so no decision may rest on them. The audit report counts them.
 - A session id is shared by all datapacks of an account, so Factback puts the datapack's id into it.
+
+## The public demo
+
+`python -m factback.public` serves the example to visitors. Each one works in a datapack of their own, which is deleted after an hour without use. The `Dockerfile` runs it with a Meko beside it, so it needs no key. Set `FACTBACK_HOSTS` to the name of the site.
 
 ## Tests
 

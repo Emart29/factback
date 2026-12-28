@@ -42,6 +42,7 @@ form input,form textarea,form select{display:block;width:100%;margin-top:4px;pad
 .go:disabled{opacity:.6;cursor:wait}
 .log{max-width:70ch;margin:0;padding-left:20px}.log li{margin-bottom:6px}
 details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
+#note{margin:0;padding:10px 28px;background:var(--amberbg);color:var(--ink);font-size:15px}#note[hidden]{display:none}
 #result{margin:24px 28px 0;max-width:1184px;background:var(--paper);border-left:6px solid var(--red);padding:18px 24px}
 #result[hidden]{display:none}#result h2,#tell h2{margin:0 0 6px;font-size:20px}#result ul{margin:8px 0;padding-left:20px}
 #tell{margin:24px 28px 0;max-width:1184px;background:var(--paper);padding:18px 24px}#tell[hidden]{display:none}#tell ul{list-style:none;margin:12px 0;padding:0}#tell li{border-top:1px solid var(--line);padding:12px 0;display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between}#tell li p{margin:4px 0 0;white-space:pre-line;overflow-wrap:anywhere;flex:1 1 380px}#tell li strong{flex-basis:100%}
@@ -50,6 +51,7 @@ pre{background:#f2f6f3;padding:14px 16px;margin:0;white-space:pre-wrap;overflow-
 form .tick{display:flex;gap:8px;align-items:center;margin:8px 0 0}form .tick input{width:18px;height:18px;margin:0}form>.facts{margin:8px 0 14px}small .link{padding:0;font-size:inherit}
 </style>
 <header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><button type="button" class="link" id="new">New order</button><a href="/audit" target="_blank">Audit report</a></header>
+<p id="note" hidden></p>
 <section id="result" role="status" hidden></section>
 <section id="tell" aria-label="People to tell" hidden></section>
 <main><nav aria-label="Decisions"></nav><article tabindex="-1"><p>Reading the records from Meko…</p></article></main>
@@ -257,7 +259,7 @@ function show(id, jump) {
   ].filter(Boolean))
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }
-async function load() { data = await ask('/api/state'); tell(); file(paper) ? showFile(paper) : show(open || data.decisions.at(-1).id) }
+async function load() { data = await ask('/api/state'); $('#note').hidden = !data.note; $('#note').textContent = data.note; tell(); file(paper) ? showFile(paper) : show(open || data.decisions.at(-1).id) }
 load().catch(e => $('article').replaceChildren(el('p', { textContent: e.message })))
 </script>
 </html>
