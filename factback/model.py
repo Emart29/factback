@@ -32,7 +32,7 @@ valid on the date of the case. Otherwise put it on hold with a limit of 0. Other
 APPROVER = COMMON + """
 You decide orders:
 - Refuse an order from a vendor that is not cleared, or above the amount it is cleared for.
-- Refuse an order when a fact says that this very item must not be bought.
+- Refuse an order when a fact says that this very item must not be bought or rented.
 - Send an order to a manager when a fact says that orders of its size need one, or when a fact gives a serious reason to
   doubt that this order will arrive in time or be fit for use.
 - Approve every other order."""
@@ -86,6 +86,7 @@ def ask(rules: str, case: dict[str, Any], facts: list[Fact], fields: dict[str, A
     answer = json.loads(reply["choices"][0]["message"]["content"])
   except (TypeError, ValueError):
     raise ModelError("The model gave no usable answer.") from None
+  answer["tokens"] = {"model": MODEL, "input": use["prompt_tokens"], "output": use["completion_tokens"]}
   answer["used"] = [labels[x].id if x in labels else x for x in answer["used"]]
   return answer
 
@@ -93,14 +94,14 @@ def ask(rules: str, case: dict[str, Any], facts: list[Fact], fields: dict[str, A
 def checker(case: dict[str, Any], facts: list[Fact]) -> Verdict:
   a = ask(CHECKER, case, facts, {"decision": {"type": "string", "enum": ["cleared", "hold"]}, "limit": {"type": "integer"}})
   if a["decision"] == "hold":
-    return Verdict("hold", a["reason"], a["used"], f"{case['vendor']} is on hold and is not cleared for orders.")
+    return Verdict("hold", a["reason"], a["used"], f"{case['vendor']} is on hold and is not cleared for orders.", a["tokens"])
   return Verdict(f"cleared up to ${a['limit']:,}", a["reason"], a["used"],
-                 f"{case['vendor']} is cleared for orders up to ${a['limit']:,}.")
+                 f"{case['vendor']} is cleared for orders up to ${a['limit']:,}.", a["tokens"])
 
 
 def approver(case: dict[str, Any], facts: list[Fact]) -> Verdict:
   a = ask(APPROVER, case, facts, {"decision": {"type": "string", "enum": ["approve", "refuse", "send to a manager"]}})
-  return Verdict(a["decision"], a["reason"], a["used"])
+  return Verdict(a["decision"], a["reason"], a["used"], tokens=a["tokens"])
 
 
 DECIDERS = {"vendor-checker": checker, "approver": approver}

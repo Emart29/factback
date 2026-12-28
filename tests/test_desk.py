@@ -144,7 +144,7 @@ def test_an_edit_made_in_meko_itself_is_noticed_and_repaired(desk):
 def test_the_audit_is_built_from_what_meko_holds(desk):
   demo.fill(desk)
   before = audit.state(desk)
-  assert len(before["facts"]) == 10 and {d["status"] for d in before["decisions"]} == {"as made"}
+  assert sum(not f.get("section") for f in before["facts"]) == 10 and {d["status"] for d in before["decisions"]} == {"as made"}
   limit = next(f for f in before["facts"] if f["text"].startswith("Acme Steel: the credit"))
   desk.recall(limit["id"], "Acme Steel: the credit limit is $900.", "a <b>zero</b> too many", demo.DECIDERS)
   after = audit.state(Desk.open(desk.meko, desk.datapack))

@@ -2,6 +2,7 @@
 
 The agents here are plain rules that stand in for a model. They use the same interface.
 """
+import datetime
 import re
 
 from factback import documents
@@ -17,6 +18,19 @@ FACTS = [
     ("finance-desk", "Orders above $5,000 need a manager."),
 ]
 FILES = {"vendor-desk": "credit-limits.txt", "legal-desk": "insurance.txt", "finance-desk": "purchase-policy.txt"}
+# a longer file that the agents search, and that nobody split into facts
+HANDBOOK = "purchase-handbook.md"
+RULES = """# Purchase handbook
+
+## Rentals
+Hoists and cranes are rented by the week, and the operator must hold a licence.
+
+## Safety parts
+Keep the certificate of the maker for anchors, brackets and lifting gear in the site file.
+
+## Deliveries
+Count and check every delivery on the day it arrives.
+"""
 # facts in free text, which only a model can weigh
 NOTES = [
     ("legal-desk", "The maker recalled the anchor bolts that Acme Steel sells. Do not buy them until new ones are certified."),
@@ -61,6 +75,9 @@ def approver(case, facts):
   vendor, amount = case["vendor"], case["amount"]
   clear, m = find(facts, rf"{vendor} is cleared for orders up to \$([\d,]+)")
   rule, above = find(facts, r"Orders above \$([\d,]+) need a manager")
+  stop, _ = find(facts, r"[Hh]oist and crane rentals are stopped")
+  if stop and "rental" in case["title"].lower():
+    return Verdict("refuse", "The purchase handbook says that hoist and crane rentals are stopped.", [stop.id])
   if not clear:
     return Verdict("refuse", f"{vendor} is not cleared.", [])
   if amount > money(m[1]):
@@ -81,11 +98,32 @@ def fill(desk: Desk, deciders=None, notes=()) -> None:
     kept = documents.put(desk, author, name, text)
     for line in documents.lines(text):
       desk.learn(author, line, document={"name": name, "hash": kept, "line": line})
+  documents.put(desk, "finance-desk", HANDBOOK, RULES, handbook=True)
   for author, text in notes:
     desk.learn(author, text)
   for n, vendor in enumerate(dict.fromkeys(o[1] for o in ORDERS), 1):
-    desk.decide("vendor-checker", {"id": f"VC-{n}", "vendor": vendor, "title": f"Clear {vendor} as a vendor", "date": "26 December 2026"},
-                f"{vendor} credit limit insurance", deciders["vendor-checker"], "the approver")
+    check(desk, f"VC-{n}", vendor, "26 December 2026", deciders)
   for key, vendor, amount, item, person in ORDERS:
-    desk.decide("approver", {"id": key, "vendor": vendor, "amount": amount, "title": f"{item.capitalize()} from {vendor}, ${amount:,}"},
-                [f"{vendor} cleared for orders; {item}", "when an order needs a manager"], deciders["approver"], person)
+    approve(desk, key, vendor, amount, item, person, deciders)
+
+
+def check(desk: Desk, key: str, vendor: str, date: str, deciders) -> dict:
+  return desk.decide("vendor-checker", {"id": key, "vendor": vendor, "title": f"Clear {vendor} as a vendor", "date": date},
+                     f"{vendor} credit limit and insurance", deciders["vendor-checker"], "the approver")
+
+
+def approve(desk: Desk, key: str, vendor: str, amount: int, item: str, person: str, deciders) -> dict:
+  return desk.decide("approver", {"id": key, "vendor": vendor, "amount": amount, "title": f"{item[0].upper()}{item[1:]} from {vendor}, ${amount:,}"},
+                     [f"{vendor} cleared for orders; {item}", "when an order needs a manager"], deciders["approver"], person)
+
+
+def order(desk: Desk, vendor: str, amount: int, item: str, person: str, deciders) -> str:
+  """Takes a new order. A vendor that nobody has checked is checked first. Returns the order's number."""
+  cases = [m["case"] for _, m in desk.standing()]
+  number = lambda start: max((int(c["id"][len(start):]) for c in cases if c["id"].startswith(start)), default=0) + 1
+  known = {c["vendor"].lower(): c["vendor"] for c in cases}
+  if vendor.lower() not in known:
+    check(desk, f"VC-{number('VC-')}", vendor, datetime.date.today().strftime("%-d %B %Y"), deciders)
+  key = f"PO-{number('PO-')}"
+  approve(desk, key, known.get(vendor.lower(), vendor), amount, item, person, deciders)
+  return key

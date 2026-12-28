@@ -15,7 +15,7 @@ class Meko:
   def __init__(self, url: str | None = None, token: str | None = None):
     self.url = url or os.environ.get("MEKO_URL", "http://127.0.0.1:7777/mcp")
     self.token = token or os.environ["MEKO_TOKEN"]
-    self.session, self.ids = None, itertools.count(1)
+    self.session, self.ids, self.tools = None, itertools.count(1), None
     # a proxy must not see calls to this computer
     local = "://127.0.0.1" in self.url or "://localhost" in self.url
     self.http = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
@@ -40,6 +40,12 @@ class Meko:
     if "error" in reply:
       raise MekoError(f"{method}: {reply['error'].get('message')}")
     return reply["result"]
+
+  def has(self, tool: str) -> bool:
+    """Says if this Meko has a tool. Some are only in Meko Cloud."""
+    if self.tools is None:
+      self.tools = {t["name"] for t in self.rpc("tools/list", {})["tools"]}
+    return tool in self.tools
 
   def call(self, tool: str, /, **args) -> dict:
     """Runs one tool. An error in the reply is raised, so it is never read as an empty result."""

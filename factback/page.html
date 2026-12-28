@@ -49,7 +49,7 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--soft)}
 pre{background:#f2f6f3;padding:14px 16px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,Menlo,Consolas,monospace}
 form .tick{display:flex;gap:8px;align-items:center;margin:8px 0 0}form .tick input{width:18px;height:18px;margin:0}form>.facts{margin:8px 0 14px}small .link{padding:0;font-size:inherit}
 </style>
-<header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><a href="/audit" target="_blank">Audit report</a></header>
+<header><h1>Factback</h1><p>When a shared fact is wrong, see every decision it touched.</p><button type="button" class="link" id="new">New order</button><a href="/audit" target="_blank">Audit report</a></header>
 <section id="result" role="status" hidden></section>
 <section id="tell" aria-label="People to tell" hidden></section>
 <main><nav aria-label="Decisions"></nav><article tabindex="-1"><p>Reading the records from Meko…</p></article></main>
@@ -57,7 +57,7 @@ form .tick{display:flex;gap:8px;align-items:center;margin:8px 0 0}form .tick inp
 const $ = (q, at = document) => at.querySelector(q)
 const el = (tag, set = {}, ...kids) => { const n = Object.assign(document.createElement(tag), set); n.append(...kids.filter(k => k != null)); return n }
 const TAG = { changed: ['Changed', 'changed'], 'needs a person': ['Needs a person', 'person'], checked: ['Checked, stands', 'checked'], 'decided by a person': ['Decided by a person', 'checked'] }
-let data, open, form, paper
+let data, open, form, paper, missing
 const by = id => data.decisions.find(d => d.id === id)
 const file = name => data.files.find(f => f.name === name)
 const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`
@@ -95,7 +95,7 @@ function row(x) {
     el('small', { textContent: `Shared by the ${x.author.replace('-', ' ')}${f?.document ? ', from ' : ''}` }, f?.document ? el('button', { type: 'button', className: 'link', textContent: f.document.name, onclick: () => showFile(f.document.name, true) }) : null))
   const li = el('li', {}, text)
   if (f && f.source) li.append(el('button', { type: 'button', className: 'link', textContent: `See ${f.source}, where this came from`, onclick: () => show(f.source, true) }))
-  else if (f && !f.gone) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; paper ? showFile(paper) : show(open); $('.facts textarea')?.focus() } }))
+  else if (f && !f.gone && !f.section) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; paper ? showFile(paper) : show(open); $('.facts textarea')?.focus() } }))
   if (form === x.id) li.append(correct(f))
   return li
 }
@@ -108,6 +108,29 @@ function correct(f) {
     catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'Correct it and recheck' }
   } }, el('label', {}, 'What it should say', text), el('label', {}, 'How you know', why), go, said)
 }
+function supply(d) {
+  const text = el('textarea', { rows: 3, required: true, placeholder: `${d.first.case.vendor}: insurance is valid until 31 May 2027.` }), why = el('input', { required: true, maxLength: 300 })
+  const person = el('input', { required: true, maxLength: 80, autocomplete: 'name' }), go = el('button', { className: 'go', textContent: 'Add it and decide again' }), said = el('p', { role: 'alert' })
+  return el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = 'Deciding again…'; said.textContent = ''
+    try { const r = await ask('/api/supply', { case: d.id, text: text.value, why: why.value, person: person.value }); missing = null; await load(); outcome(r) }
+    catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'Add it and decide again' }
+  } }, el('label', {}, 'What the agent should have known, one fact to a line', text), el('label', {}, 'How you know', why), el('label', {}, 'Your name', person), go, said)
+}
+function newOrder() {
+  form = missing = null; paper = ' '; list()
+  const vendor = el('input', { required: true, maxLength: 80, value: 'Delta Cranes' }), item = el('input', { required: true, maxLength: 80, value: 'tower crane parts' })
+  const amount = el('input', { required: true, type: 'number', min: 1, max: 999999999, value: 4000 }), person = el('input', { required: true, maxLength: 80, value: 'Bola (site 1)' })
+  const go = el('button', { className: 'go', textContent: 'Ask the agents' }), said = el('p', { role: 'alert' })
+  $('article').replaceChildren(el('h2', { textContent: 'New order' }), el('p', { className: 'who', textContent: 'A vendor that nobody has checked is checked first. Then the approver decides.' }),
+    el('form', { onsubmit: async e => {
+      e.preventDefault(); go.disabled = true; go.textContent = 'The agents are deciding…'; said.textContent = ''
+      try { const r = await ask('/api/order', { vendor: vendor.value, item: item.value, amount: amount.value, person: person.value }); paper = null; open = r.case; await load(); show(r.case, true) }
+      catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'Ask the agents' }
+    } }, el('label', {}, 'Vendor', vendor), el('label', {}, 'What is ordered', item), el('label', {}, 'Amount in dollars', amount), el('label', {}, 'Who needs it', person), go, said))
+  $('article').focus({ preventScroll: true })
+}
+$('#new').onclick = () => newOrder()
 function decide(d) {
   const last = d.events.at(-1), seen = data.decisions.filter(x => x.agent === d.agent).flatMap(x => [x.first.outcome, x.now.outcome])
   const field = (label, n) => el('label', {}, label, n)
@@ -125,6 +148,7 @@ function showFile(name, jump) {
   if (jump) form = null
   paper = name; list()
   const f = file(name), lost = f.unsupported.map(fact), from = data.facts.filter(x => x.document?.name === name)
+  const what = f.handbook ? count(from.length, 'section', 'sections') + ' that the agents search' : count(from.length, 'fact comes', 'facts come') + ' from it'
   const text = el('textarea', { rows: 6, value: f.text, required: true }), pick = el('input', { type: 'file', accept: '.txt,.md,.csv,text/*' })
   pick.onchange = async () => { if (pick.files[0]) text.value = await pick.files[0].text() }
   const go = el('button', { className: 'go', textContent: 'Compare' }), said = el('p', { role: 'alert' }), next = el('div')
@@ -137,7 +161,7 @@ function showFile(name, jump) {
   } }, el('label', {}, 'Open the new version', pick), el('label', {}, 'or change the text here', text), go, said)
   $('article').replaceChildren(...[
     el('h2', { textContent: name }),
-    el('p', { className: 'who', textContent: `Filed by the ${f.author.replace('-', ' ')}. ${count(from.length, 'fact comes', 'facts come')} from it. Fingerprint ${f.hash.slice(0, 16)}` }),
+    el('p', { className: 'who', textContent: `Filed by the ${f.author.replace('-', ' ')}. ${what}. Fingerprint ${f.hash.slice(0, 16)}` }),
     lost.length ? el('h3', { textContent: 'The newest version no longer says this' }) : null,
     lost.length ? el('ul', { className: 'facts' }, ...lost.map(x => row(x))) : null,
     el('h3', { textContent: 'Newest version' }), el('pre', { textContent: f.text }),
@@ -145,6 +169,7 @@ function showFile(name, jump) {
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }
 function review(found, text) {
+  if (found.handbook) return sections(found, text)
   if (!found.facts.length) found.none = true
   const why = el('input', { required: true, maxLength: 300 }), said = el('p', { role: 'alert' }), go = el('button', { className: 'go' })
   const rows = found.facts.map(f => {
@@ -162,15 +187,29 @@ function review(found, text) {
   } }, el('strong', { textContent: found.none ? 'Every fact from this file is still in the new version.' : `The new version no longer supports ${count(found.facts.length, 'fact', 'facts')}` }),
     el('ul', { className: 'facts' }, ...rows.map(r => r.li)), el('label', {}, 'Where the new version came from', why), go, said)
 }
+function sections(found, text) {
+  const why = el('input', { required: true, maxLength: 300 }), said = el('p', { role: 'alert' }), go = el('button', { className: 'go', textContent: found.facts.length ? 'File it and recheck' : 'File the new version' })
+  return el('form', { onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = 'Rechecking decisions…'; said.textContent = ''
+    try { const done = await ask('/api/file', { name: found.name, base: found.base, text, why: why.value, fixes: [] }); await load(); if (done.length) outcome({ affected: [], spread: done }) }
+    catch (x) { said.textContent = x.message; go.disabled = false; go.textContent = 'File it and recheck' }
+  } }, el('strong', { textContent: found.facts.length ? `${count(found.facts.length, 'section', 'sections')} changed` : 'No section changed that was there before.' }),
+    el('ul', { className: 'facts' }, ...found.facts.map(f => el('li', {}, el('div', {}, el('s', { textContent: f.was }), el('br'), f.text, el('small', { textContent: `${count(f.decisions, 'decision', 'decisions')} saw this` }))))),
+    found.fresh.length ? el('p', { textContent: `New: ${found.fresh.join(', ')}. No earlier decision saw it, so none is checked again for it.` }) : null,
+    el('label', {}, 'Where the new version came from', why), go, said)
+}
 function outcome(report) {
   const all = [], walk = r => { all.push(...r.affected); r.spread.forEach(walk) }; walk(report)
   const ids = [...new Set(all.map(x => x.case))]
   const moved = ids.filter(i => all.some(x => x.case === i && x.state !== 'stands')).map(by)
+  const better = (report.searches || []).filter(x => x.after === 'high').length
+  if (!ids.length) { $('#result').hidden = false; $('#result').replaceChildren(el('h2', { textContent: 'No decision had seen what changed' })); return }
   $('#result').hidden = false
   $('#result').replaceChildren(
-    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions that saw what was corrected changed or need a review` : `All ${ids.length} decisions that saw what was corrected still stand` }),
+    el('h2', { textContent: moved.length ? `${moved.length} of ${ids.length} decisions checked again changed or need a review` : `All ${ids.length} decisions checked again still stand` }),
     el('ul', {}, ...moved.map(d => el('li', {}, el('button', { type: 'button', className: 'link', textContent: `${d.id}, ${d.title}`, onclick: () => show(d.id, true) }),
       d.status === 'needs a person' ? ': please review it.' : `: ${d.first.outcome} is now ${d.now.outcome}.`))),
+    better ? el('p', { textContent: 'Meko repeated the agent’s search. It found only part of the answer before, and finds a good match now.' }) : '',
 )
   $('#result').scrollIntoView({ block: 'start' })
 }
@@ -190,31 +229,35 @@ function tell(failed = []) {
     go, said].filter(Boolean))
 }
 function show(id, jump) {
-  if (id !== open) form = null
+  if (id !== open) form = missing = null
   open = id; paper = null; list()
   const d = by(id), used = d.now.receipts.filter(x => x.used), rest = d.now.receipts.filter(x => !x.used), moved = d.now.outcome !== d.first.outcome
   $('article').replaceChildren(...[
     el('h2', { textContent: d.title }),
-    el('p', { className: 'who', textContent: `${d.id}, decided by the ${d.agent.replace('-', ' ')} for ${d.tell}` }),
+    el('p', { className: 'who', textContent: `${d.id}, decided by the ${d.agent.replace('-', ' ')} for ${d.tell}${d.first.tokens ? `, ${(d.first.tokens.input + d.first.tokens.output).toLocaleString('en')} tokens` : ''}` }),
     el('p', { className: 'answer' }, moved ? el('s', { textContent: cap(d.first.outcome) }) : null, moved ? ' ' : null, el('strong', { textContent: cap(d.now.outcome) + '.' }), ' ' + d.now.reason),
     el('p', {}, el('a', { href: '/explain?case=' + encodeURIComponent(d.id), textContent: 'Explain this decision' })),
     d.status === 'needs a person' ? el('h3', { textContent: 'This one needs you' }) : null,
     d.status === 'needs a person' ? el('p', { textContent: `${d.events.at(-1).doubt} With the corrected fact the agent said: ${d.events.at(-1).now}. ${d.events.at(-1).reason}` }) : null,
     d.status === 'needs a person' ? decide(d) : null,
     el('h3', { textContent: 'Facts it relied on' }),
-    used.length ? el('ul', { className: 'facts' }, ...used.map(row)) : el('p', { textContent: 'The agent named none.' }),
+    used.length ? el('ul', { className: 'facts' }, ...used.map(row)) : el('p', { textContent: 'None. The agent found nothing that settles this case.' }),
+    missing === d.id || d.status === 'needs a person' ? null : el('p', {}, el('button', { type: 'button', className: used.length ? 'link' : 'go', textContent: 'It was missing something', onclick: () => { missing = d.id; show(id); $('form textarea').focus() } })),
+    missing === d.id ? supply(d) : null,
     d.first.unknown.length ? el('p', { textContent: `It also named ${d.first.unknown.length} source it was never shown.` }) : null,
     rest.length ? el('details', { open: rest.some(x => x.id === form) }, el('summary', { textContent: `${rest.length} more it was shown but did not use` }), el('ul', { className: 'facts' }, ...rest.map(row))) : null,
     d.events.length ? el('h3', { textContent: 'What happened since' }) : null,
     d.events.length ? el('ol', { className: 'log' }, ...d.events.map(e => el('li', { textContent:
       e.kind === 'factback/ruling' ? `${e.person} decided: ${e.now}. ${e.reason}` :
+      e.added ? `The agent had not been told this: “${e.added}” ${e.state === 'changes' ? `With it, the answer went from ${e.was} to ${e.now}.` : e.state === 'stands' ? 'The answer did not change.' : e.doubt}` :
+      e.memory?.startsWith('passage:') ? `The handbook changed. It used to say “${e.saw}” ${e.state === 'changes' ? `The answer went from ${e.was} to ${e.now}.` : e.state === 'stands' ? 'The answer did not change.' : e.doubt}` :
       e.state === 'changes' ? `A fact was corrected. It used to say “${e.saw}” The answer went from ${e.was} to ${e.now}.` :
       e.state === 'stands' ? `A fact was corrected. It used to say “${e.saw}” The answer did not change.` :
       `A fact was corrected. It used to say “${e.saw}” ${e.doubt}` }))) : null,
   ].filter(Boolean))
   if (jump) { $('article').focus({ preventScroll: true }); if (innerWidth <= 800) $('article').scrollIntoView() }
 }
-async function load() { data = await ask('/api/state'); tell(); paper ? showFile(paper) : show(open || data.decisions.at(-1).id) }
+async function load() { data = await ask('/api/state'); tell(); file(paper) ? showFile(paper) : show(open || data.decisions.at(-1).id) }
 load().catch(e => $('article').replaceChildren(el('p', { textContent: e.message })))
 </script>
 </html>

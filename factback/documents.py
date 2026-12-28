@@ -2,15 +2,24 @@
 
 A file is kept in Meko as an artifact, which Meko names by the SHA-256 of its bytes. A fact remembers the file and the
 line that it came from. Nothing here guesses whether a fact is true: it only says that the file no longer has the line.
+
+A handbook is a longer file that nobody splits into facts. It goes into Meko's knowledge base as well, where agents find
+its sections, and each section that a decision was shown is a receipt like any other. When a new version changes a
+section, the decisions that saw it are replayed.
 """
 import base64
 import difflib
 import hashlib
 import json
+import re
+import time
+import urllib.request
+import uuid
 from typing import Any
 
-from factback.desk import DOCUMENT, FACT, RECALL, Decider, Desk
+from factback.desk import DOCUMENT, FACT, PASSAGE, RECALL, Decider, Desk
 
+INDEXING = 60  # seconds to wait until Meko has indexed a handbook
 CLOSE = 0.6  # how alike two lines must be before the new one is offered as the correction
 
 
@@ -22,15 +31,64 @@ def lines(text: str) -> list[str]:
   return [x.strip() for x in text.splitlines() if x.strip()]
 
 
-def put(desk: Desk, author: str, name: str, text: str) -> str:
+def sections(text: str) -> dict[str, str]:
+  """Splits a handbook at its "## " headings."""
+  parts = re.split(r"^## +(.+?) *$", text, flags=re.M)[1:]
+  found = {head: body.strip() for head, body in zip(parts[::2], parts[1::2])}
+  if not found or len(found) != len(parts) // 2 or not all(found.values()):
+    raise ValueError("A handbook needs sections that start with ##, each with its own name and some text.")
+  return found
+
+
+def index(desk: Desk, author: str, name: str, data: bytes) -> None:
+  """Puts a handbook in the datapack's knowledge base and waits until agents can find it."""
+  place = {"conversation_id": desk.home, "datapack_id": desk.datapack, "agent_id": author}
+  to = desk.meko.call("knowledgebase_upload_document", filename=name, size=len(data), content_hash=hashlib.sha256(data).hexdigest(),
+                      content_head_base64=base64.b64encode(data[:3072]).decode(), **place)
+  if to.get("url"):
+    mark = uuid.uuid4().hex
+    field = f'--{mark}\r\nContent-Disposition: form-data; name="{{}}"{{}}\r\n\r\n'
+    body = b"".join(field.format(k, "").encode() + str(v).encode() + b"\r\n" for k, v in to["fields"].items())
+    body += field.format("file", '; filename="handbook"').encode() + data + f"\r\n--{mark}--\r\n".encode()
+    opener = desk.meko.http if to["url"].startswith("http://127.0.0.1") else urllib.request.build_opener()
+    opener.open(urllib.request.Request(to["url"], body, {"Content-Type": f"multipart/form-data; boundary={mark}"}), timeout=30).close()
+  end = time.monotonic() + INDEXING
+  while True:
+    now = desk.meko.call("knowledgebase_document_status", document_key=to["key"], **place)
+    if now["state"] == "completed":
+      return
+    if now["state"] == "failed" or time.monotonic() > end:
+      raise RuntimeError(f"Meko did not index {name}: {now.get('message') or now['state']}")
+    time.sleep(1)
+
+
+def forget(desk: Desk, gone: list[str]) -> None:
+  """Takes older versions of a handbook out of the knowledge base. What they said stays in the artifacts and the records."""
+  old = set()
+  for text in gone:
+    for x in desk.meko.call("knowledgebase_search", query=text, agent_id="recall", conversation_id=desk.home, datapack_id=desk.datapack,
+                            limit=10)["results"]:
+      body = " ".join(x["chunk_text"].partition("\n\n")[2].split())
+      if body and body in " ".join(text.split()) and not desk.cited(x["chunk_text"]):
+        old.add(x["document_id"])
+  for key in old:
+    desk.meko.call("knowledgebase_delete_document", document_id=key, conversation_id=desk.home, datapack_id=desk.datapack)
+
+
+def put(desk: Desk, author: str, name: str, text: str, handbook: bool = False) -> str:
   """Keeps one version of a file. Returns the hash that names it."""
+  parts = {"sections": sections(text)} if handbook else {}
   data = text.encode()
   kept = desk.meko.call("artifact_put", filename=name, content_type="text/plain", content_base64=base64.b64encode(data).decode(),
                         agent_id=author, conversation_id=desk.home, datapack_id=desk.datapack)["content_hash"]
   if kept != hashlib.sha256(data).hexdigest():
     raise RuntimeError("Meko kept other bytes than it was given.")
+  if handbook:
+    index(desk, author, name, data)
   desk.save(desk.home, "recall", f"{author} filed {name}", f"Version {kept[:8]}",
-            {"kind": DOCUMENT, "name": name, "author": author, "hash": kept})
+            {"kind": DOCUMENT, "name": name, "author": author, "hash": kept} | parts)
+  if handbook:
+    desk.sections = None
   return kept
 
 
@@ -55,7 +113,7 @@ def files(desk: Desk, history=None) -> dict[str, dict[str, Any]]:
   found = {}
   for when, _, m in history if history is not None else desk.history():
     if m["kind"] == DOCUMENT:
-      found[m["name"]] = {"name": m["name"], "author": m["author"], "hash": m["hash"], "when": when,
+      found[m["name"]] = {"name": m["name"], "author": m["author"], "hash": m["hash"], "when": when, "handbook": "sections" in m,
                           "versions": found.get(m["name"], {"versions": 0})["versions"] + 1}
   return {k: v | {"text": get(desk, v["hash"])} for k, v in found.items()}
 
@@ -75,6 +133,13 @@ def compare(desk: Desk, name: str, text: str) -> dict[str, Any]:
   """Says what a new version of a file would mean. Changes nothing."""
   history = desk.history()
   old, origin = files(desk, history)[name], origins(history)
+  seen = [{r["id"] for r in m["receipts"]} for _, m in desk.standing(history)]
+  if old["handbook"]:
+    before, after = sections(old["text"]), sections(text)
+    facts = {head: desk.current(f"{PASSAGE}{name}#{head}") for head in before if before[head] != after.get(head)}
+    return {"name": name, "base": old["hash"], "handbook": True, "fresh": [h for h in after if h not in before], "facts": [
+        {"memory": f.id, "was": f.text, "hash": f.hash, "old_line": h, "line": h if h in after else "",
+         "text": Desk.passage(f.id, after.get(h, ""), f.author).text, "decisions": sum(f.id in s for s in seen)} for h, f in facts.items()]}
   now = {k: desk.current(k) for k, d in origin.items() if d["name"] == name}
   lost = unsupported(origin, {k: f.text for k, f in now.items()}, name, text)
   fresh = [x for x in lines(text) if x not in lines(old["text"])]
@@ -83,7 +148,6 @@ def compare(desk: Desk, name: str, text: str) -> dict[str, Any]:
   for score, k, x in pairs:
     if score >= CLOSE and k not in offer and x not in offer.values():
       offer[k] = x
-  seen = [{r["id"] for r in m["receipts"]} for _, m in desk.standing(history)]
   return {"name": name, "base": old["hash"], "facts": [
       {"memory": k, "was": now[k].text, "hash": now[k].hash, "old_line": origin[k]["line"], "line": offer.get(k, ""),
        # a fact in its own words is not rewritten here: the person does that
@@ -100,6 +164,11 @@ def replace(desk: Desk, name: str, text: str, base: str, fixes: list[dict[str, s
   if old["hash"] != base:
     raise Changed("Someone filed another version of this file in the meantime. Compare again.")
   lost = {x["memory"]: x for x in compare(desk, name, text)["facts"]}
+  if old["handbook"]:  # the handbook itself is the source, so every section that changed is corrected
+    was = {k: desk.current(k) for k in lost}
+    put(desk, old["author"], name, text, handbook=True)
+    forget(desk, [f.text.split(": ", 1)[1] for f in was.values()])
+    return [desk.recall(k, "", why, deciders, was=f) for k, f in was.items()]
   for f in fixes:
     if f["memory"] not in lost or lost[f["memory"]]["hash"] != f["hash"]:
       raise Changed("One of these facts has changed in the meantime. Compare again.")

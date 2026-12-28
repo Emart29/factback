@@ -9,7 +9,7 @@ import threading
 import urllib.parse
 import time
 
-from factback import audit, demo, documents, model, notify
+from factback import audit, demo, documents, learning, model, notify
 from factback.desk import Desk
 from factback.meko import Meko, MekoError
 
@@ -74,7 +74,7 @@ def handler(desk: Desk, port: int, deciders: dict, people: dict[str, str] | None
         self.reply(404, "text/plain", "not found")
 
     def post(self) -> None:
-      if self.path not in ("/api/recall", "/api/rule", "/api/send", "/api/told", "/api/compare", "/api/file") or self.headers.get("Content-Type") != "application/json":
+      if self.path not in ("/api/recall", "/api/rule", "/api/send", "/api/told", "/api/compare", "/api/file", "/api/order", "/api/supply") or self.headers.get("Content-Type") != "application/json":
         return self.reply(404, "text/plain", "not found")
       size = int(self.headers["Content-Length"])
       if size > (400_000 if self.path in ("/api/compare", "/api/file") else 20_000):
@@ -91,6 +91,19 @@ def handler(desk: Desk, port: int, deciders: dict, people: dict[str, str] | None
           raise ValueError
         fixes = [{k: str(f[k]) for k in ("memory", "hash", "text", "line")} for f in ask["fixes"]]
         return self.reply(200, "application/json", json.dumps(documents.replace(desk, name, text, str(ask["base"]), fixes, why, deciders)))
+      if self.path == "/api/order":
+        vendor, item, person = (" ".join(str(ask[k]).split())[:80] for k in ("vendor", "item", "person"))
+        amount = int(ask["amount"])
+        if not (vendor and item and person and 0 < amount < 10**9):
+          raise ValueError
+        return self.reply(200, "application/json", json.dumps({"case": demo.order(desk, vendor, amount, item, person, deciders)}))
+      if self.path == "/api/supply":
+        case, person, why = (str(ask[k]).strip() for k in ("case", "person", "why"))
+        texts = documents.lines(str(ask["text"]))
+        if not (person and why and 0 < len(texts) <= 10 and any(m["case"]["id"] == case for _, m in desk.standing())):
+          raise ValueError
+        done = desk.supply(case, texts, person, why, deciders)
+        return self.reply(200, "application/json", json.dumps(done | {"searches": learning.verify(desk, case)}))
       if self.path == "/api/send":
         return self.reply(200, "application/json", json.dumps(notify.send(desk, audit.state(desk)["notices"], people)))
       if self.path == "/api/told":
