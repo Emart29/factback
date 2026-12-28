@@ -2,7 +2,7 @@
 
 When a fact that several agents share proves wrong, Factback finds every decision that saw it, replays each one with only that fact corrected, and tells the people whose answer changes.
 
-Entry for ContextCon, theme 7 "Show Your Work". [Watch the demo](https://youtu.be/eK_o0PrzcgQ) (3:43). [How it is built and what we measured](docs/architecture.md).
+Entry for ContextCon, theme 7 "Show Your Work". [Try it live](https://factback-production.up.railway.app), no login needed. [Watch the demo](https://youtu.be/eK_o0PrzcgQ) (3:43). [How it is built and what we measured](docs/architecture.md).
 
 ## How it works
 
