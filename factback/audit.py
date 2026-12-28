@@ -92,6 +92,11 @@ def table(head: list[str], rows: list[list[str]]) -> str:
   return f"<div class=scroll><table>{cells('th', head)}{''.join(cells('td', r) for r in rows)}</table></div>"
 
 
+def who(author: str) -> str:
+  """Names an agent or a desk, or a person by their own name, at the start of a sentence."""
+  return f"The {author.replace('-', ' ')}" if "-" in author else author
+
+
 def explain(s: dict[str, Any], case: str) -> list[tuple[str, list[str]]]:
   """Tells one decision as a short story for a reader who knows nothing about agents.
 
@@ -113,7 +118,7 @@ def explain(s: dict[str, Any], case: str) -> list[tuple[str, list[str]]]:
       continue
     paper = facts.get(x["id"], {}).get("document")
     shared = f"shared this from the file {paper['name']}" if paper else "shared this"
-    saw.append(f"\u201c{x['text']}\u201d The {x['author'].replace('-', ' ')} {shared}.{origin}")
+    saw.append(f"\u201c{x['text']}\u201d {who(x['author'])} {shared}.{origin}")
   if first["unknown"]:
     saw.append(f"It also named {len(first['unknown'])} source it was never shown, so read its reason with care.")
   steps += [("What the agent knew", saw), ("What it decided", [f"{first['outcome'].capitalize()}. {first['reason']}"])]

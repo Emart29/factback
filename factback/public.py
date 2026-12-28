@@ -2,7 +2,8 @@
 
 Every visitor works in a datapack of their own, on a Meko that runs beside this server, and it is deleted after an hour
 without use. Nothing a visitor types reaches another visitor, a cloud account or a model: the agents follow plain rules
-here, and no message can be sent. Set FACTBACK_HOSTS to the names the site is reached by, with commas between them.
+here, and no message can be sent. Set FACTBACK_HOSTS to the names the site is reached by, with commas between them. On
+Railway its public name is known already.
 """
 import collections
 import http.cookies
@@ -143,7 +144,7 @@ class Visit(Handler):
 
 def main() -> None:
   port = int(os.environ.get("PORT", "8080"))
-  hosts = {h.strip() for h in os.environ.get("FACTBACK_HOSTS", f"localhost:{port},127.0.0.1:{port}").split(",") if h.strip()}
+  hosts = {h.strip() for h in (os.environ.get("FACTBACK_HOSTS") or os.environ.get("RAILWAY_PUBLIC_DOMAIN") or f"localhost:{port},127.0.0.1:{port}").split(",") if h.strip()}
   room = Room()
   threading.Thread(target=room.fill, daemon=True).start()
   print(f"Factback demo on port {port} for {', '.join(sorted(hosts))}", flush=True)

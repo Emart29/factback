@@ -64,6 +64,7 @@ const by = id => data.decisions.find(d => d.id === id)
 const file = name => data.files.find(f => f.name === name)
 const count = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`
 const fact = id => data.facts.find(f => f.id === id)
+const who = a => a.includes('-') ? 'the ' + a.replace('-', ' ') : a  // an agent or desk, or a person's own name
 const cap = s => s[0].toUpperCase() + s.slice(1)
 const tag = d => TAG[d.status] && el('span', { className: 'tag ' + TAG[d.status][1], textContent: TAG[d.status][0] })
 
@@ -94,7 +95,7 @@ function list() {
 function row(x) {
   const f = fact(x.id), now = f ? f.text : x.text
   const text = el('div', {}, now !== x.text ? el('s', { textContent: x.text }) : null, now !== x.text ? el('br') : null, now,
-    el('small', { textContent: `Shared by the ${x.author.replace('-', ' ')}${f?.document ? ', from ' : ''}` }, f?.document ? el('button', { type: 'button', className: 'link', textContent: f.document.name, onclick: () => showFile(f.document.name, true) }) : null))
+    el('small', { textContent: `Shared by ${who(x.author)}${f?.document ? ', from ' : ''}` }, f?.document ? el('button', { type: 'button', className: 'link', textContent: f.document.name, onclick: () => showFile(f.document.name, true) }) : null))
   const li = el('li', {}, text)
   if (f && f.source) li.append(el('button', { type: 'button', className: 'link', textContent: `See ${f.source}, where this came from`, onclick: () => show(f.source, true) }))
   else if (f && !f.gone && !f.section) li.append(el('button', { type: 'button', className: 'link', textContent: 'This is wrong', onclick: () => { form = form === x.id ? null : x.id; paper ? showFile(paper) : show(open); $('.facts textarea')?.focus() } }))

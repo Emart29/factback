@@ -81,7 +81,7 @@ The example was run there on 27 December 2026: all 12 decisions came out as they
 
 ## The public demo
 
-`python -m factback.public` serves the example to visitors. Each one works in a datapack of their own, which is deleted after an hour without use. The `Dockerfile` runs it with a Meko beside it, so it needs no key. Set `FACTBACK_HOSTS` to the name of the site.
+`python -m factback.public` serves the example to visitors. Each one works in a datapack of their own, which is deleted after an hour without use. The `Dockerfile` runs it with a Meko beside it, so it needs no key. Set `FACTBACK_HOSTS` to the name of the site; on Railway it is found by itself.
 
 ## Tests
 
